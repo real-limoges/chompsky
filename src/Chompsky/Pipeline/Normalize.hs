@@ -25,35 +25,40 @@ normalize cfg input =
 
 applyPhraseReplacements :: [(Text, Text)] -> Text -> (Text, [TextEdit])
 applyPhraseReplacements pairs t0 =
-    foldl' step (t0, []) pairs
+    let (final, editGroups) = foldl' step (t0, []) pairs
+     in (final, concat (reverse editGroups))
     where
-        step (txt, edits) (pat, rep) =
+        step (txt, editGroups) (pat, rep) =
             let (txt', new) = replacePhraseAll pat rep txt
-             in (txt', edits ++ new)
+             in (txt', new : editGroups)
 
 {- | Boundary-checked global replace. @outPos@ tracks the offset in the text
 being built (for edit spans) while @remaining@ is the input still to consume;
-the two diverge whenever @rep@ and @pat@ differ in length.
+the two diverge whenever @rep@ and @pat@ differ in length. Output pieces are
+pushed onto @pieces@ in reverse, and @prev@ is the last character emitted.
 -}
 replacePhraseAll :: Text -> Text -> Text -> (Text, [TextEdit])
-replacePhraseAll pat rep = go 0 T.empty
+replacePhraseAll pat rep = go 0 Nothing []
     where
         patLen = T.length pat
         repLen = T.length rep
 
-        go outPos acc remaining
-            | T.null match = (acc <> remaining, [])
-            | isWordBoundary acc before after =
+        go outPos prev pieces remaining
+            | T.null match = (T.concat (reverse (remaining : pieces)), [])
+            | isWordBoundary leftChar after =
                 let matchPos = outPos + T.length before
                     ed = mkEdit matchPos
-                    (final, rest) = go (matchPos + repLen) (acc <> before <> rep) after
+                    (final, rest) = go (matchPos + repLen) (lastOf leftChar rep) (rep : before : pieces) after
                  in (final, ed : rest)
             | otherwise =
                 let (h, t) = T.splitAt 1 match
-                 in go (outPos + T.length before + 1) (acc <> before <> h) t
+                 in go (outPos + T.length before + 1) (lastOf leftChar h) (h : before : pieces) t
             where
                 (before, match) = T.breakOn pat remaining
                 after = T.drop patLen match
+                leftChar = lastOf prev before
+
+        lastOf prev t = if T.null t then prev else Just (T.last t)
 
         mkEdit pos =
             TextEdit
@@ -64,12 +69,8 @@ replacePhraseAll pat rep = go 0 T.empty
                 , teDetail = Just pat
                 }
 
-        isWordBoundary acc before after =
-            let leftChar
-                    | not (T.null before) = Just (T.last before)
-                    | not (T.null acc) = Just (T.last acc)
-                    | otherwise = Nothing
-                leftOk = maybe True (not . isAlphaNum) leftChar
+        isWordBoundary leftChar after =
+            let leftOk = maybe True (not . isAlphaNum) leftChar
                 rightOk = T.null after || not (isAlphaNum (T.head after))
              in leftOk && rightOk
 

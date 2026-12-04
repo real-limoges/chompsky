@@ -22,7 +22,6 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State (gets)
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import Graphics.Vty qualified as V
-import Graphics.Vty.CrossPlatform qualified as VtyCP
 import System.IO (BufferMode (..), hGetBuffering, hSetBuffering, stderr, stdout)
 
 import Chompsky.TUI.State
@@ -122,10 +121,8 @@ runTUI :: TChan BackfillEvent -> IO TUIState
 runTUI chan = do
     bchan <- newBChan 100
     withAsync (bridgeThread bchan) $ \_ ->
-        withAsync (tickThread bchan) $ \_ -> do
-            let buildVty = VtyCP.mkVty V.defaultConfig
-            initialVty <- buildVty
-            customMain initialVty buildVty (Just bchan) app initialState
+        withAsync (tickThread bchan) $ \_ ->
+            customMain Nothing (Just bchan) app initialState
     where
         bridgeThread bc = do
             ev <- atomically (readTChan chan)

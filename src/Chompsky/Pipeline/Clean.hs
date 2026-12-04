@@ -52,12 +52,15 @@ mkEdit kind pos before after =
         , teDetail = Nothing
         }
 
-{- Each substep below walks its input once, building the output in @acc@.
-@pos@ is the offset in the output built so far, not in the input: it
-advances by what is appended, not by what is consumed. That puts every
-edit's span in the text as it stands when the edit is applied in order,
-which is the replay contract on 'TextEdit'.
+{- Each substep below walks its input once, pushing output pieces onto
+@pieces@ in reverse; 'finish' joins them. @pos@ is the offset in the output
+built so far, not in the input: it advances by what is emitted, not by what
+is consumed. That puts every edit's span in the text as it stands when the
+edit is applied in order, which is the replay contract on 'TextEdit'.
 -}
+
+finish :: [Text] -> [TextEdit] -> (Text, [TextEdit])
+finish pieces edits = (T.concat (reverse pieces), reverse edits)
 
 {- | A North American number: three, three and four digits, each group
 separated by nothing, a dash, a dot or a single space. The area code may sit
@@ -65,17 +68,20 @@ in parentheses, as in @"(555) 123-4567"@. The number must not sit inside a
 longer run of digits on either side.
 -}
 stripPhoneNumbers :: Text -> (Text, [TextEdit])
-stripPhoneNumbers = go 0 T.empty []
+stripPhoneNumbers = go 0 False [] []
     where
-        go pos acc edits t
-            | T.null t = (acc, reverse edits)
-            | not (afterDigit acc)
+        go pos afterDigit pieces edits t
+            | T.null t = finish pieces edits
+            | not afterDigit
             , Just (matched, rest) <- tryParsePhone t =
-                go (pos + 1) (acc <> " ") (mkEdit PhoneStripped pos matched " " : edits) rest
+                go (pos + 1) False (" " : pieces) (mkEdit PhoneStripped pos matched " " : edits) rest
             | otherwise =
-                go (pos + 1) (acc <> T.singleton (T.head t)) edits (T.tail t)
+                let (plain, rest) = passOver t
+                 in go (pos + T.length plain) (isDigit (T.last plain)) (plain : pieces) edits rest
 
-        afterDigit acc = not (T.null acc) && isDigit (T.last acc)
+        -- At least one character, then up to the next place a number could start.
+        passOver t = T.splitAt (1 + T.length (T.takeWhile (not . mayStartPhone) (T.drop 1 t))) t
+        mayStartPhone c = isDigit c || c == '('
 
         tryParsePhone t = do
             (area, r1) <- takeAreaCode t
@@ -104,17 +110,17 @@ stripPhoneNumbers = go 0 T.empty []
             _ -> Just ("", t)
 
 stripEmails :: Text -> (Text, [TextEdit])
-stripEmails = go 0 T.empty []
+stripEmails = go 0 [] []
     where
-        go pos acc edits t
-            | T.null t = (acc, reverse edits)
+        go pos pieces edits t
+            | T.null t = finish pieces edits
             | isSpace (T.head t) =
                 let (ws, wsRest) = T.span isSpace t
-                 in go (pos + T.length ws) (acc <> ws) edits wsRest
+                 in go (pos + T.length ws) (ws : pieces) edits wsRest
             | isEmailLike tok =
-                go pos acc (mkEdit EmailMasked pos tok "" : edits) rest
+                go pos pieces (mkEdit EmailMasked pos tok "" : edits) rest
             | otherwise =
-                go (pos + T.length tok) (acc <> tok) edits rest
+                go (pos + T.length tok) (tok : pieces) edits rest
             where
                 (tok, rest) = T.break isSpace t
 
@@ -128,37 +134,39 @@ so @"!!!"@ becomes @"!"@. A single mark is left alone: a lone @!@ still ends a
 sentence for the capture strategy's terminators.
 -}
 stripRepeatedPunctuation :: Text -> (Text, [TextEdit])
-stripRepeatedPunctuation = go 0 T.empty []
+stripRepeatedPunctuation = go 0 [] []
     where
         isPunctRepeat c = c == '!' || c == '*' || c == '#'
 
-        go pos acc edits t
-            | T.null t = (acc, reverse edits)
+        go pos pieces edits t
+            | T.null t = finish pieces edits
             | isPunctRepeat (T.head t) =
                 let (run, rest) = T.span isPunctRepeat t
                     kept = T.take 1 run
                  in if T.length run > 1
-                        then go (pos + 1) (acc <> kept) (mkEdit PunctCollapsed pos run kept : edits) rest
-                        else go (pos + 1) (acc <> run) edits rest
+                        then go (pos + 1) (kept : pieces) (mkEdit PunctCollapsed pos run kept : edits) rest
+                        else go (pos + 1) (run : pieces) edits rest
             | otherwise =
-                go (pos + 1) (acc <> T.singleton (T.head t)) edits (T.tail t)
+                let (plain, rest) = T.break isPunctRepeat t
+                 in go (pos + T.length plain) (plain : pieces) edits rest
 
 {- | Collapse each whitespace run to one character: a newline if the run holds
 one, so line breaks survive as sentence breaks, otherwise a space.
 -}
 normalizeWhitespace :: Text -> (Text, [TextEdit])
-normalizeWhitespace = go 0 T.empty []
+normalizeWhitespace = go 0 [] []
     where
-        go pos acc edits t
-            | T.null t = (acc, reverse edits)
+        go pos pieces edits t
+            | T.null t = finish pieces edits
             | isSpace (T.head t) =
                 let (run, rest) = T.span isSpace t
                     collapsed = if T.any (== '\n') run then "\n" else " "
                  in if run /= collapsed
-                        then go (pos + 1) (acc <> collapsed) (mkEdit WhitespaceCollapsed pos run collapsed : edits) rest
-                        else go (pos + 1) (acc <> run) edits rest
+                        then go (pos + 1) (collapsed : pieces) (mkEdit WhitespaceCollapsed pos run collapsed : edits) rest
+                        else go (pos + 1) (run : pieces) edits rest
             | otherwise =
-                go (pos + 1) (acc <> T.singleton (T.head t)) edits (T.tail t)
+                let (word, rest) = T.break isSpace t
+                 in go (pos + T.length word) (word : pieces) edits rest
 
 stripBoilerplate :: BoilerplateConfig -> Text -> (Text, [TextEdit])
 stripBoilerplate cfg input

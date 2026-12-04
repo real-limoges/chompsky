@@ -60,9 +60,8 @@ library
       , aeson
       , cassava
       , bytestring
-      , brick
+      , brick >= 3.1
       , vty
-      , vty-crossplatform
       , time
       , async
       , stm
