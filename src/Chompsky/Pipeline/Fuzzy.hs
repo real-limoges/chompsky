@@ -23,10 +23,19 @@ the low end, @trapezoidal a b hi (hi + 1)@ at the high end.
 -}
 fuzzyConfidence :: Int -> Int -> (Double, Confidence)
 fuzzyConfidence featureCount ambiguityCount =
+    confidenceTable Map.! (min 10 featureCount, min 5 ambiguityCount)
+
+-- | Both inputs are clamped counts, so every answer is computed once, at first use.
+confidenceTable :: Map.Map (Int, Int) (Double, Confidence)
+confidenceTable =
+    Map.fromList [((f, a), infer f a) | f <- [0 .. 10], a <- [0 .. 5]]
+
+infer :: Int -> Int -> (Double, Confidence)
+infer featureCount ambiguityCount =
     let inputs =
             Map.fromList
-                [ ("features", min 10.0 (fromIntegral featureCount))
-                , ("ambiguity", min 5.0 (fromIntegral ambiguityCount))
+                [ ("features", fromIntegral featureCount)
+                , ("ambiguity", fromIntegral ambiguityCount)
                 ]
         outputs = evaluate confidenceFIS inputs
         score = Map.findWithDefault 0.5 "confidence" outputs

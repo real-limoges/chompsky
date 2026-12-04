@@ -102,7 +102,8 @@ docs/reference/internal/design-decisions.md ("Negation: scan then filter").
 -}
 scanAll :: [ScannerEntry] -> Text -> (Extraction, [ScanHit])
 scanAll entries input =
-    let hits = concat [entryHits e (collectMatches (seParser e) input) | e <- entries]
+    let indexed = indexText input
+        hits = concat [entryHits e (collectMatches (seParser e) indexed) | e <- entries]
      in (hitsToExtraction hits, hits)
 
 -- | Convenience: every hit, flat. Negated hits included.
@@ -141,27 +142,33 @@ entryHits entry =
             , shNegationWord = rmNegWord
             }
 
-{- | Run one parser at every word-start position. Emits every match, including
-those preceded by a negation word (the flag tells the caller).
--}
-collectMatches :: Parsec Void Text ExtractedValue -> Text -> [RawMatch]
-collectMatches p original = mapMaybe (\pos -> tryAt pos (V.unsafeIndex suffixVec pos)) wordStarts
+-- | The scanner's random-access view of one text, shared by every entry.
+data IndexedText = IndexedText
+    { itChars :: VU.Vector Char
+    , itSuffixes :: Vector Text
+    , itWordStarts :: [Int]
+    }
+
+indexText :: Text -> IndexedText
+indexText original =
+    IndexedText
+        { itChars = charVec
+        , itSuffixes = V.unfoldrExactN originalLen (\t -> (t, T.tail t)) original
+        , itWordStarts = filter atWordStart [0 .. originalLen - 1]
+        }
     where
         originalLen = T.length original
-
-        charVec :: VU.Vector Char
         charVec = VU.unfoldrExactN originalLen (\t -> (T.head t, T.tail t)) original
-
-        -- O(n) total: build all suffixes by incremental T.tail
-        suffixVec :: Vector Text
-        suffixVec = V.unfoldrExactN originalLen (\t -> (t, T.tail t)) original
-
-        wordStarts :: [Int]
-        wordStarts = filter atWordStart [0 .. originalLen - 1]
-
         atWordStart 0 = True
         atWordStart i = not (isAlphaNum (VU.unsafeIndex charVec (i - 1)))
 
+{- | Run one parser at every word-start position. Emits every match, including
+those preceded by a negation word (the flag tells the caller).
+-}
+collectMatches :: Parsec Void Text ExtractedValue -> IndexedText -> [RawMatch]
+collectMatches p IndexedText {itChars = charVec, itSuffixes, itWordStarts} =
+    mapMaybe (\pos -> tryAt pos (V.unsafeIndex itSuffixes pos)) itWordStarts
+    where
         -- Right-boundary guard: mirror the left-boundary check in 'precedingWords'
         -- so a parser can't match in the middle of a longer word.
         pBounded = p <* notFollowedBy (satisfy isAlphaNum)

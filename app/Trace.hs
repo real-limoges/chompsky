@@ -14,9 +14,10 @@ import Data.Text.IO qualified as TIO
 import Options.Applicative
 
 import Chompsky.CLI (withErrorBoundary)
-import Chompsky.Config (loadConfig)
-import Chompsky.IO.CsvInput (readInputCsv)
-import Chompsky.Pipeline (processRemarkTraced)
+import Chompsky.Config (AppConfig (..), loadConfig)
+import Chompsky.IO.CsvInput (streamInputCsv)
+import Chompsky.Pipeline (processRemarkTracedWith)
+import Chompsky.Pipeline.Parser (allEntries)
 import Chompsky.Types (InputRow (..))
 
 data Opts = Opts
@@ -28,10 +29,13 @@ main :: IO ()
 main = do
     Opts {..} <- execParser optsInfo
     cfg <- withErrorBoundary "loading config" $ loadConfig optConfigDir
-    remarks <- case optInput of
-        Nothing -> stdinRemarks
-        Just path -> map rowText <$> withErrorBoundary "reading input CSV" (readInputCsv path)
-    mapM_ (BL.putStrLn . Aeson.encode . processRemarkTraced cfg) remarks
+    let entries = allEntries (parserSpecs cfg)
+        traceOne =
+            processRemarkTracedWith (triageConfig cfg) (abbreviationConfig cfg) (boilerplateConfig cfg) entries
+        emit = BL.putStrLn . Aeson.encode . traceOne
+    case optInput of
+        Nothing -> stdinRemarks >>= mapM_ emit
+        Just path -> withErrorBoundary "tracing input CSV" (streamInputCsv path (emit . rowText))
 
 stdinRemarks :: IO [Text]
 stdinRemarks = filter (not . T.null) . T.lines <$> TIO.getContents

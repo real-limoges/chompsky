@@ -55,34 +55,36 @@ buildVerbalParser spec entry =
         ]
     where
         tag = seTag entry
-        synonyms = seSynonyms entry
-        suffixExtra = seSuffixExtra entry
-        adverbs = psAdverbs spec
-        actionVerbs = psActionVerbs spec
-        suffixVerbs = psSuffixVerbs spec
         directPhrases = seDirectPhrases entry
+
+        actionVerbP = oneOfLits (psActionVerbs spec)
+        suffixVerbP = oneOfLits (psSuffixVerbs spec)
+        adverbP = oneOfLits (psAdverbs spec)
+        synonymP = oneOfLits (seSynonyms entry)
+        suffixSubjectP = oneOfLits (seSynonyms entry ++ seSuffixExtra entry)
+        directP = if null directPhrases then synonymP else oneOfLits directPhrases
 
         -- "replaced roof" / "updated kitchen": verb then synonym
         prefixForm = do
-            _ <- oneOfLits actionVerbs
+            _ <- actionVerbP
             ws
-            _ <- optional (oneOfLits adverbs <* ws)
-            _ <- oneOfLits synonyms
+            _ <- optional (adverbP <* ws)
+            _ <- synonymP
             TagWithYear tag <$> optionalYear
 
         -- "roof replaced" / "kitchen updated in 2020": synonym then verb
         suffixForm = do
-            _ <- oneOfLits (synonyms ++ suffixExtra)
+            _ <- suffixSubjectP
             ws
-            _ <- optional (oneOfLits adverbs <* ws)
-            _ <- oneOfLits suffixVerbs
+            _ <- optional (adverbP <* ws)
+            _ <- suffixVerbP
             TagWithYear tag <$> optionalYear
 
         -- "recently installed solar": adverb then direct phrase
         adverbDirectForm = do
-            _ <- oneOfLits adverbs
+            _ <- adverbP
             ws
-            _ <- oneOfLits (if null directPhrases then synonyms else directPhrases)
+            _ <- directP
             TagWithYear tag <$> optionalYear
 
 buildTriggerParser :: SpecEntry -> Parser ExtractedValue

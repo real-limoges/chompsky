@@ -60,7 +60,8 @@ checkAmbiguousPhrases :: [(Text, [Text])] -> Text -> [TriageDetail]
 checkAmbiguousPhrases pairs text =
     mapMaybe toDetail pairs
     where
-        toDetail (cat, phrases) = case filter (`containsPhrase` text) phrases of
+        lowered = T.toLower text
+        toDetail (cat, phrases) = case filter (`containsPhrase` lowered) phrases of
             [] -> Nothing
             matched -> Just (AmbiguousPhrase cat matched)
 
@@ -104,13 +105,13 @@ checkUnrecognizable threshold textLen nonAsciiCount
     where
         ratio = fromIntegral nonAsciiCount / fromIntegral textLen
 
-{- | Case-insensitive substring search that matches only on word boundaries, so
+{- | Substring search over lowercased text that matches only on word boundaries, so
 @"air"@ does not match inside @"repair"@. One of several sites with this policy;
 see docs/reference/internal/design-decisions.md ("Word-boundary matching is
 duplicated on purpose").
 -}
 containsPhrase :: Text -> Text -> Bool
-containsPhrase phrase text = go (T.toLower text)
+containsPhrase phrase = go
     where
         go t =
             let (before, rest) = T.breakOn phrase t
