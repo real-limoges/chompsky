@@ -1,7 +1,11 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE StrictData #-}
 
--- | Top-level pipeline composition: normalize, clean, scan, triage. Pure -- no IO.
+{- | The pipeline: normalize, clean, scan, and triage, with no I/O.
+
+Each entry point has a @With@ variant that takes pre-built scanner entries,
+so a batch loop builds them once instead of on every call.
+-}
 module Chompsky.Pipeline
     ( processRemarkPure
     , processRemarkPureWith
@@ -35,17 +39,14 @@ import Chompsky.Types
     , TriageConfig
     )
 
--- | The result of running the full pipeline on a single input text.
 data ProcessResult = ProcessResult
     { prExtraction :: Extraction
-    -- ^ The extraction produced by scanning and triage.
     , prCleanedText :: CleanedText
-    -- ^ The cleaned text that was fed to the scanner.
+    -- ^ The text the scanner saw.
     }
     deriving (Show, Eq, Generic)
     deriving anyclass (NFData)
 
--- | Rebuilds scanner entries on every call; use 'processRemarkPureWith' for batch.
 processRemarkPure :: AppConfig -> Text -> ProcessResult
 processRemarkPure cfg =
     processRemarkPureWith
@@ -54,7 +55,6 @@ processRemarkPure cfg =
         (boilerplateConfig cfg)
         (allEntries (parserSpecs cfg))
 
--- | Run the pipeline with pre-built scanner entries (for batch loops).
 processRemarkPureWith ::
     TriageConfig -> AbbreviationConfig -> BoilerplateConfig -> [ScannerEntry] -> Text -> ProcessResult
 processRemarkPureWith triageCfg abbrevCfg bpCfg entries rawRemarks =
@@ -64,7 +64,7 @@ processRemarkPureWith triageCfg abbrevCfg bpCfg entries rawRemarks =
         triaged = triage triageCfg cleaned extraction
      in ProcessResult triaged cleaned
 
--- | Like 'processRemarkPure' but captures every stage's output for trace consumers.
+-- | Like 'processRemarkPure', but keeps every stage's output for trace consumers.
 processRemarkTraced :: AppConfig -> Text -> ProcessTrace
 processRemarkTraced cfg =
     processRemarkTracedWith
@@ -73,7 +73,6 @@ processRemarkTraced cfg =
         (boilerplateConfig cfg)
         (allEntries (parserSpecs cfg))
 
--- | Traced pipeline with pre-built scanner entries (for batch trace generation).
 processRemarkTracedWith ::
     TriageConfig -> AbbreviationConfig -> BoilerplateConfig -> [ScannerEntry] -> Text -> ProcessTrace
 processRemarkTracedWith triageCfg abbrevCfg bpCfg entries rawRemarks =

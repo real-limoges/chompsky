@@ -112,6 +112,3 @@ Each triage detail carries a `rule` tag plus the fields of that rule:
 | `high_vocab_no_extraction` | Enough watch-list words appear in a category that extracted nothing |
 | `conflicting_signals` | A category holds tags from both sides of a configured conflict pair |
 | `unrecognizable_text` | The share of non-ASCII characters passes a threshold (likely garbled text) |
-
-Before 2026-11-06 the second and third tags were `ambiguous_condition` and `complex_renovation_narrative`.
-Output uses only the new tags; decoding still accepts the old ones, so older tapes load.

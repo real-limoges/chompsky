@@ -37,14 +37,15 @@ formatElapsed secs =
     where
         pad n = if n < 10 then "0" <> show n else show n
 
--- | Returns "---" until 5+ items processed.
+{- | Time left at the rate so far, for any unit of work (backfill passes bytes).
+@"---"@ for the first second, when the rate is one read chunk's burst.
+-}
 formatEta :: Int -> Int -> Double -> String
-formatEta total processed elapsed
-    | processed < 5 = "---"
-    | elapsed <= 0 = "---"
+formatEta total done elapsed
+    | done <= 0 || elapsed < 1 = "---"
     | otherwise =
-        let rate = fromIntegral processed / elapsed :: Double
-            remaining = fromIntegral (total - processed) / rate
+        let rate = fromIntegral done / elapsed :: Double
+            remaining = fromIntegral (total - done) / rate
          in formatElapsed remaining
 
 formatPct :: Int -> Int -> String

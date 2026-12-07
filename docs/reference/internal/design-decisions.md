@@ -42,7 +42,9 @@ A number inside a longer run of digits on either side is left alone.
 ## Fuzzy Confidence Model
 
 Confidence is a Mamdani fuzzy inference over two integer inputs, not a hand-tuned formula.
-It lives in `fuzzyConfidence` in `Pipeline/Fuzzy.hs` and runs on the `hazy` library.
+It lives in `Pipeline/Fuzzy.hs` and runs on the `hazy` library.
+Both inputs are clamped integers, so there are only 66 possible input pairs.
+`confidenceTable` runs the inference (`infer`) once for each pair, and `fuzzyConfidence` looks the answer up.
 
 Inputs, both clamped before inference:
 
@@ -77,7 +79,7 @@ The rule table is the full 3x3 cross of features against ambiguity:
 So "many features, severe ambiguity" scores low despite the features, because heavy ambiguity dominates, and a single extraction with no flags scores low because one feature is still "few".
 
 The defuzzified score maps to a tier by two cutoffs: High at a score of 0.65 or more, Medium at 0.35 or more, Low below 0.35.
-`fuzzyConfidence` is the one place these cutoffs live, as literals; the `Confidence` type in `Types.hs` points there rather than restating them.
+`infer` is the one place these cutoffs live, as literals; the `Confidence` type in `Types.hs` points at `fuzzyConfidence`, whose docstring states them, rather than restating them.
 
 ## Sandboxed Lua Config Loading
 
@@ -108,7 +110,7 @@ Two loader-level checks sit on top of the sandbox:
 - Literals are rejected when blank: `validateSpec` rejects blank entries in every parser-spec list and a blank tag for every strategy, and `loadLuaFile` in `Config.hs` rejects blank abbreviation keys, boilerplate phrases and triage phrases and words.
   A blank literal matches the empty string at every position, and `T.breakOn ""` calls `error`.
 - Abbreviation keys, boilerplate phrases and triage phrases and words are lowercased at load, because the pipeline lowercases its input and those lookups compare exactly.
-  Parser-spec literals need no lowercasing: the scanner matches them with Megaparsec's case-insensitive `string'`.
+  Parser-spec literals need no lowercasing at load: `oneOfLits` lowercases each one when it builds the parser and matches it exactly against the lowercased text.
 
 Parser spec files load in file-name order, so the order of scan hits in a trace is deterministic.
 

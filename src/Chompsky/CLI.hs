@@ -1,7 +1,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
--- | CLI entry point.
+{- | CLI entry point.
+
+Backfill runs 'backfillWorker' beside the TUI. A worker failure is sent to
+the TUI as 'BackfillFailed', so it halts instead of waiting forever, and is
+then re-raised, so 'withErrorBoundary' prints it and the process exits
+non-zero. Quitting the TUI before the worker finishes cancels the worker and
+also exits non-zero.
+
+The worker streams the input, so memory stays flat however large it is, and
+writes rows in input order. Both output files appear only when the run
+completes (see 'withCsvOutput'). The reviews file is always written, header
+only when nothing was flagged, so a stale one is never left behind.
+-}
 module Chompsky.CLI
     ( run
     , withErrorBoundary
@@ -10,7 +22,7 @@ module Chompsky.CLI
     ) where
 
 import Control.Concurrent.Async (wait, withAsync)
-import Control.Concurrent.STM (atomically, newTChanIO, writeTChan)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTChanIO, newTVarIO, readTVarIO, writeTChan)
 import Control.Exception
     ( Handler (..)
     , IOException
@@ -28,12 +40,13 @@ import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
 import HsLua.Core qualified as Lua
 import Options.Applicative
+import System.Directory (getFileSize)
 import System.Exit (exitFailure)
 import System.IO (hPutStrLn, stderr)
 
 import Chompsky.Config (AppConfig (..), loadConfig)
 import Chompsky.IO.Csv (toExtractionRow, toReviewRow, withCsvOutput)
-import Chompsky.IO.CsvInput (countInputRows, readInputCsvLimit, streamInputCsv)
+import Chompsky.IO.CsvInput (readInputCsvLimit, streamInputCsv)
 import Chompsky.IO.Workers (processStreaming)
 import Chompsky.Pipeline (ProcessResult (..), processRemarkPure)
 import Chompsky.TUI (formatSummary, runTUI, withLineBuffering)
@@ -64,49 +77,46 @@ withErrorBoundary label act =
             hPutStrLn stderr $ "Error " <> label <> ": " <> msg
             exitFailure
 
-{- | Run the worker beside the TUI. A worker failure is reported to the TUI
-(so it halts instead of waiting forever) and then re-raised here, so the
-outer 'withErrorBoundary' prints it and the process exits non-zero. Quitting
-the TUI before the worker finishes cancels the worker and also exits non-zero.
--}
+-- | Run the worker beside the TUI, re-raising a worker failure once the TUI halts.
 runBackfill :: AppConfig -> BackfillOpts -> IO ()
 runBackfill cfg bo = do
     chan <- newTChanIO
+    progressVar <- newTVarIO emptyProgress
     let send ev = atomically (writeTChan chan ev)
         reportingFailure act =
             act `catch` \(e :: SomeException) -> do
                 send (BackfillFailed (T.pack (displayException e)))
                 throwIO e
-    withAsync (reportingFailure (backfillWorker cfg bo send)) $ \worker -> do
-        finalSt <- runTUI chan
+    withAsync (reportingFailure (backfillWorker cfg bo progressVar send)) $ \worker -> do
+        finalSt <- runTUI chan progressVar
         if tsFinished finalSt
             then do
                 wait worker
                 putStrLn (formatSummary finalSt)
             else do
-                hPutStrLn stderr ("Aborted after " <> show (tsProcessed finalSt) <> " rows; output files left unchanged.")
+                hPutStrLn
+                    stderr
+                    ("Aborted after " <> show (pgProcessed (tsProgress finalSt)) <> " rows; output files left unchanged.")
                 exitFailure
 
-{- | Count the input, then stream it: each row is read, processed and written
-before the next is read, so memory stays flat however large the input is.
-Reports progress through @send@ and throws on any failure; the caller turns
-that into 'BackfillFailed'. Both output files appear only when the run
-completes (see 'withCsvOutput'), and the reviews file is always written,
-header only when nothing was flagged, so a stale one is never left behind.
+{- | Size the input, then stream it to both output files. Reports progress
+through @send@ and throws on any failure; the caller turns that into 'BackfillFailed'.
 -}
-backfillWorker :: AppConfig -> BackfillOpts -> (BackfillEvent -> IO ()) -> IO ()
-backfillWorker cfg bo send = do
-    send InputFetchStarted
-    total <- countInputRows (bfInput bo)
-    send (InputFetchDone total)
+backfillWorker :: AppConfig -> BackfillOpts -> TVar Progress -> (BackfillEvent -> IO ()) -> IO ()
+backfillWorker cfg bo progressVar send = do
+    size <- getFileSize (bfInput bo)
+    send (InputSized (fromIntegral size))
+    let countRead n = atomically (modifyTVar' progressVar (countBytes n))
     withCsvOutput (bfOutput bo) $ \writeExtraction ->
         withCsvOutput (bfReviews bo) $ \writeReview ->
-            processStreaming cfg (streamInputCsv (bfInput bo)) $ \row result -> do
+            processStreaming cfg (streamInputCsv (bfInput bo) countRead) $ \row result -> do
                 parsedAt <- T.pack . iso8601Show <$> getCurrentTime
                 writeExtraction (toExtractionRow parsedAt row result)
                 mapM_ writeReview (toReviewRow row result)
-                send (ItemProcessed (needsLlm (prExtraction result)) (parserConfidence (prExtraction result)))
-    send BackfillFinished
+                let ext = prExtraction result
+                atomically (modifyTVar' progressVar (countRow (needsLlm ext) (parserConfidence ext)))
+    final <- readTVarIO progressVar
+    send (BackfillFinished final)
 
 runDryRun :: AppConfig -> DryRunOpts -> IO ()
 runDryRun cfg dro = do

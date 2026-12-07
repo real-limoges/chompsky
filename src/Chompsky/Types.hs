@@ -3,7 +3,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
--- | Domain types for the extraction pipeline.
+{- | Domain types for the extraction pipeline.
+
+A 'TextEdit' span is an offset in the text as rebuilt so far, not in the
+stage's input, so a consumer replays a stage's edits in order to map them.
+-}
 module Chompsky.Types
     ( ExtractedValue (..)
     , Confidence (..)
@@ -22,6 +26,10 @@ module Chompsky.Types
     , BackfillEvent (..)
     , ChompskyError (..)
     , TriageConfig (..)
+    , Progress (..)
+    , emptyProgress
+    , countRow
+    , countBytes
     , emptyExtraction
     , confidenceToText
     ) where
@@ -63,10 +71,7 @@ data ExtractedValue
     deriving (Show, Eq, Ord, Generic)
     deriving anyclass (NFData)
 
-{- | Parser confidence tier, derived from fuzzy inference over feature count and
-ambiguity. The score cutoffs that separate the tiers live with the code that
-enforces them, in 'Chompsky.Pipeline.Fuzzy.fuzzyConfidence'.
--}
+-- | Confidence tier from the fuzzy stage; the cutoffs are in 'Chompsky.Pipeline.Fuzzy.fuzzyConfidence'.
 data Confidence
     = High
     | Medium
@@ -74,9 +79,7 @@ data Confidence
     deriving (Show, Eq, Ord, Enum, Bounded, Generic)
     deriving anyclass (NFData)
 
-{- | A quality flag raised by the triage stage. Each constructor identifies a
-specific reason the extraction may need LLM review.
--}
+-- | A reason the triage stage sends an extraction to LLM review.
 data TriageDetail
     = -- | Long input with no extracted features.
       LongNoSignal {tdWordCount :: Int, tdFeatureCount :: Int}
@@ -92,8 +95,7 @@ data TriageDetail
     deriving anyclass (NFData)
 
 {- | Machine-readable tag for a 'TriageDetail' (e.g. @"long_remarks_no_signal"@).
-Tags name the rule, never a domain; the category a rule fired for travels
-in the detail's own @category@ field.
+It names the rule, never a domain; the category travels in the detail's @category@ field.
 -}
 triageDetailTag :: TriageDetail -> Text
 triageDetailTag = \case
@@ -107,20 +109,16 @@ triageDetailTag = \case
 data Extraction = Extraction
     { categories :: Map Text [ExtractedValue]
     , needsLlm :: Bool
-    -- ^ Whether triage flagged this extraction for LLM review.
     , llmReason :: Maybe Text
-    -- ^ Human-readable reason for the LLM flag, if any.
     , triageDetails :: [TriageDetail]
-    -- ^ All triage flags that fired.
     , parserConfidence :: Confidence
-    -- ^ Fuzzy-inferred confidence tier.
     , confidenceScore :: Double
-    -- ^ Raw numeric confidence score in @[0, 1]@.
+    -- ^ In @[0, 1]@.
     }
     deriving (Show, Eq, Generic)
     deriving anyclass (NFData)
 
--- | Newtype wrapper for text that has passed through the clean stage.
+-- | Text that has passed through the clean stage.
 newtype CleanedText = CleanedText {unCleanedText :: Text}
     deriving (Show, Eq, Ord)
     deriving newtype (NFData, ToJSON)
@@ -151,37 +149,22 @@ data Span = Span
 -- | A single scanner match: one firing of one parser entry.
 data ScanHit = ScanHit
     { shEntryId :: Text
-    {- ^ Stable identifier for the parser entry that produced this hit,
-    of the form @"<category>/<tag>"@ with a @#N@ suffix on duplicates.
-    -}
     , shCategory :: Text
     , shValue :: ExtractedValue
     , shSpan :: Span
-    -- ^ Span in the *cleaned* text (input to the scanner).
     , shIsNegated :: Bool
-    {- ^ True if the match was preceded by a negation word; such hits are
-    dropped before merging into the final 'Extraction' but retained here
-    so the viz can render them struck-through.
-    -}
     , shNegationWord :: Maybe Text
     }
     deriving (Show, Eq, Generic)
     deriving anyclass (NFData)
 
-{- | A single edit produced by the Normalize or Clean stage. Edits are meant to
-be replayed in order; see docs/reference/internal/design-decisions.md
-("Edit-log replay invariant").
--}
+-- | One edit made by the Normalize or Clean stage.
 data TextEdit = TextEdit
     { teKind :: EditKind
     , teSpan :: Span
-    {- ^ Span of 'teBefore' in the text as it stands just before this edit is
-    applied, i.e. after every earlier edit in the same stage's log.
-    -}
     , teBefore :: Text
     , teAfter :: Text
     , teDetail :: Maybe Text
-    -- ^ Optional extra context, such as the abbreviation key or boilerplate phrase.
     }
     deriving (Show, Eq, Generic)
     deriving anyclass (NFData)
@@ -217,7 +200,7 @@ data FuzzySnapshot = FuzzySnapshot
     deriving (Show, Eq, Generic)
     deriving anyclass (NFData)
 
--- | A single row from the input CSV (id + raw remark text).
+-- | A row of the input CSV.
 data InputRow = InputRow
     { rowId :: Text
     , rowText :: Text
@@ -225,7 +208,6 @@ data InputRow = InputRow
     deriving (Show, Eq, Generic)
     deriving anyclass (NFData)
 
--- | Read from the @id@ and @text@ columns of the input CSV.
 instance Csv.FromNamedRecord InputRow where
     parseNamedRecord r =
         InputRow
@@ -239,21 +221,44 @@ newtype ChompskyError = ChompskyError String
 instance Exception ChompskyError where
     displayException (ChompskyError msg) = msg
 
--- | Events emitted by the backfill worker thread, consumed by the TUI.
+-- | Lifecycle events emitted by the backfill worker thread, consumed by the TUI.
 data BackfillEvent
-    = -- | Counting the input rows has begun.
-      InputFetchStarted
-    | -- | Input counted; carries the total row count.
-      InputFetchDone Int
-    | {- | One row processed and written to the output files; carries whether
-      it was flagged and its confidence tier.
-      -}
-      ItemProcessed Bool Confidence
-    | -- | All work finished and the output files are in place.
-      BackfillFinished
+    = -- | Input sized; carries its length in bytes.
+      InputSized Int
+    | -- | All work finished and the output files are in place; carries the final totals.
+      BackfillFinished Progress
     | -- | The worker failed; carries the error message. No further events follow.
       BackfillFailed Text
     deriving (Show, Eq)
+
+-- | Running totals for a backfill.
+data Progress = Progress
+    { pgBytesRead :: Int
+    , pgProcessed :: Int
+    , pgFlagged :: Int
+    , pgHigh :: Int
+    , pgMedium :: Int
+    , pgLow :: Int
+    }
+    deriving (Show, Eq)
+
+emptyProgress :: Progress
+emptyProgress = Progress 0 0 0 0 0 0
+
+countRow :: Bool -> Confidence -> Progress -> Progress
+countRow flagged conf p =
+    p
+        { pgProcessed = pgProcessed p + 1
+        , pgFlagged = pgFlagged p + fromEnum flagged
+        , pgHigh = pgHigh p + tally High
+        , pgMedium = pgMedium p + tally Medium
+        , pgLow = pgLow p + tally Low
+        }
+    where
+        tally tier = fromEnum (conf == tier)
+
+countBytes :: Int -> Progress -> Progress
+countBytes n p = p {pgBytesRead = pgBytesRead p + n}
 
 -- | Triage-stage configuration loaded from @triage.lua@.
 data TriageConfig = TriageConfig
@@ -347,22 +352,16 @@ instance ToJSON TriageDetail where
                 , "non_ascii_ratio" .= ratio
                 ]
 
-{- | Also accepts the tags used before 2026-11-06 (@"ambiguous_condition"@ and
-@"complex_renovation_narrative"@), so output written by earlier runs still
-reads back.
--}
 instance FromJSON TriageDetail where
     parseJSON = withObject "TriageDetail" $ \o -> do
         rule <- o .: "rule" :: Parser Text
         case rule of
             "long_remarks_no_signal" ->
                 LongNoSignal <$> o .: "word_count" <*> o .: "feature_count"
-            _
-                | rule `elem` ["ambiguous_phrase", "ambiguous_condition"] ->
-                    AmbiguousPhrase <$> o .: "category" <*> o .: "matched_phrases"
-            _
-                | rule `elem` ["high_vocab_no_extraction", "complex_renovation_narrative"] ->
-                    HighVocabNoExtraction <$> o .: "category" <*> o .: "word_count" <*> o .: "words"
+            "ambiguous_phrase" ->
+                AmbiguousPhrase <$> o .: "category" <*> o .: "matched_phrases"
+            "high_vocab_no_extraction" ->
+                HighVocabNoExtraction <$> o .: "category" <*> o .: "word_count" <*> o .: "words"
             "conflicting_signals" ->
                 ConflictingTags <$> o .: "category" <*> o .: "positive" <*> o .: "negative"
             "unrecognizable_text" ->

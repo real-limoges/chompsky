@@ -6,23 +6,20 @@ module Chompsky.TUI.State
     , Phase (..)
     , initialState
     , updateState
+    , sampleProgress
     ) where
 
 import Data.Text (Text)
-import Data.Time.Clock (UTCTime)
+import Data.Time.Clock (UTCTime, diffUTCTime)
 
-import Chompsky.Types (BackfillEvent (..), Confidence (..))
+import Chompsky.Types (BackfillEvent (..), Progress (..), emptyProgress)
 
 data Phase = Fetching | Processing | Done | Failed Text
     deriving (Show, Eq)
 
 data TUIState = TUIState
-    { tsTotal :: Int
-    , tsProcessed :: Int
-    , tsFlagged :: Int
-    , tsHighConf :: Int
-    , tsMedConf :: Int
-    , tsLowConf :: Int
+    { tsTotalBytes :: Int
+    , tsProgress :: Progress
     , tsStartTime :: Maybe UTCTime
     , tsElapsedSecs :: Double
     , tsPhase :: Phase
@@ -32,35 +29,30 @@ data TUIState = TUIState
 initialState :: TUIState
 initialState =
     TUIState
-        { tsTotal = 0
-        , tsProcessed = 0
-        , tsFlagged = 0
-        , tsHighConf = 0
-        , tsMedConf = 0
-        , tsLowConf = 0
+        { tsTotalBytes = 0
+        , tsProgress = emptyProgress
         , tsStartTime = Nothing
         , tsElapsedSecs = 0
         , tsPhase = Fetching
         , tsFinished = False
         }
 
--- | Pure state transition. `now` is only used for InputFetchDone to record start time.
+-- | Apply a worker event; @now@ is read only on 'InputSized', as the start time.
 updateState :: UTCTime -> BackfillEvent -> TUIState -> TUIState
 updateState now ev st = case ev of
-    InputFetchStarted -> st {tsPhase = Fetching}
-    InputFetchDone n ->
+    InputSized n ->
         st
-            { tsTotal = n
+            { tsTotalBytes = n
             , tsPhase = Processing
             , tsStartTime = Just now
             }
-    ItemProcessed flagged conf ->
-        st
-            { tsProcessed = tsProcessed st + 1
-            , tsFlagged = tsFlagged st + if flagged then 1 else 0
-            , tsHighConf = tsHighConf st + case conf of High -> 1; _ -> 0
-            , tsMedConf = tsMedConf st + case conf of Medium -> 1; _ -> 0
-            , tsLowConf = tsLowConf st + case conf of Low -> 1; _ -> 0
-            }
-    BackfillFinished -> st {tsPhase = Done, tsFinished = True}
+    BackfillFinished final -> st {tsProgress = final, tsPhase = Done, tsFinished = True}
     BackfillFailed msg -> st {tsPhase = Failed msg, tsFinished = True}
+
+-- | Take a progress sample on a tick, and the elapsed time with it.
+sampleProgress :: UTCTime -> Progress -> TUIState -> TUIState
+sampleProgress now p st =
+    st
+        { tsProgress = p
+        , tsElapsedSecs = maybe (tsElapsedSecs st) (realToFrac . diffUTCTime now) (tsStartTime st)
+        }

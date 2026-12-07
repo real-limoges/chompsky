@@ -1,6 +1,20 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Mamdani fuzzy inference: feature count + ambiguity → confidence score and tier.
+{- | Mamdani fuzzy inference from feature count and ambiguity count to a
+confidence score and tier.
+
+Both inputs are clamped, so 'confidenceTable' runs the inference once for
+each of the 66 input pairs and 'fuzzyConfidence' looks the answer up. The
+membership functions and rule table are the tuning knobs. Severe ambiguity
+scores low whatever the features, and so does a single feature, which still
+counts as few.
+
+Hazy's 'triangular' and 'trapezoidal' are 0 at their outer feet (@x <= a@
+and @x >= d@). A term that must be fully on at a bound of its variable gets
+a shoulder that reaches past the bound: @trapezoidal (-1) 0 0 c@ at the low
+end, @trapezoidal a b hi (hi + 1)@ at the high end. Otherwise no rule fires
+at the bound and Hazy falls back to a score of 0.5, which lands in Medium.
+-}
 module Chompsky.Pipeline.Fuzzy
     ( fuzzyConfidence
     ) where
@@ -10,23 +24,23 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Hazy
 
-{- | Inputs clamped: featureCount ≤ 10, ambiguityCount ≤ 5.
-Tiers: High ≥ 0.65, Medium ≥ 0.35, Low < 0.35. Canonical home for these
-cutoffs; the membership functions and rule table below are the tuning knobs.
-See docs/reference/internal/design-decisions.md ("Fuzzy confidence model")
-for the rationale.
-
-Hazy's 'triangular' and 'trapezoidal' are 0 at their outer feet (@x <= a@
-and @x >= d@), so a term that must be fully on at a bound of its variable
-gets a shoulder that reaches past the bound: @trapezoidal (-1) 0 0 c@ at
-the low end, @trapezoidal a b hi (hi + 1)@ at the high end.
+{- | Features are clamped to at most 10 and ambiguity to at most 5. A score of
+0.65 or more is High, 0.35 or more is Medium, and anything lower is Low.
 -}
 fuzzyConfidence :: Int -> Int -> (Double, Confidence)
 fuzzyConfidence featureCount ambiguityCount =
+    confidenceTable Map.! (min 10 featureCount, min 5 ambiguityCount)
+
+confidenceTable :: Map.Map (Int, Int) (Double, Confidence)
+confidenceTable =
+    Map.fromList [((f, a), infer f a) | f <- [0 .. 10], a <- [0 .. 5]]
+
+infer :: Int -> Int -> (Double, Confidence)
+infer featureCount ambiguityCount =
     let inputs =
             Map.fromList
-                [ ("features", min 10.0 (fromIntegral featureCount))
-                , ("ambiguity", min 5.0 (fromIntegral ambiguityCount))
+                [ ("features", fromIntegral featureCount)
+                , ("ambiguity", fromIntegral ambiguityCount)
                 ]
         outputs = evaluate confidenceFIS inputs
         score = Map.findWithDefault 0.5 "confidence" outputs

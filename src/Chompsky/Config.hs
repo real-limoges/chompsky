@@ -1,7 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
--- | Load abbreviation, boilerplate, and triage config from Lua files.
+{- | Load abbreviation, boilerplate, and triage config from Lua files.
+
+Every phrase and word is lowercased at load. The pipeline lowercases its
+input before Normalize, and the abbreviation lookup, boilerplate search and
+triage matching all compare exactly, so an uppercase entry would never match.
+-}
 module Chompsky.Config
     ( -- * Opaque config types (accessor-only)
       AbbreviationConfig
@@ -64,7 +69,6 @@ data AppConfig = AppConfig
     , parserSpecs :: [ParserSpec]
     -- ^ Loaded from @parsers/*.lua@.
     , triageConfig :: TriageConfig
-    -- ^ Triage-stage thresholds and watch lists.
     }
     deriving (Show, Eq)
 
@@ -83,9 +87,8 @@ loadConfig configDir = do
             , triageConfig = triageCfg
             }
 
-{- | Load one config file through the shared sandbox, then reject it if it
-holds a blank phrase. A blank phrase is not just useless: @T.breakOn ""@
-calls 'error', so it would crash the pipeline on the first row.
+{- | Load one config file through the shared sandbox and reject a blank phrase,
+since @T.breakOn ""@ calls 'error' and would crash the pipeline on the first row.
 -}
 loadLuaFile :: FilePath -> Peeker Lua.Exception a -> (a -> [Text]) -> IO a
 loadLuaFile path peeker phrasesOf = Lua.run $ do
@@ -93,12 +96,6 @@ loadLuaFile path peeker phrasesOf = Lua.run $ do
     if any (T.null . T.strip) (phrasesOf cfg)
         then Lua.failLua (path <> ": phrases and words must not be blank")
         else pure cfg
-
-{- Every phrase and word below is lowercased at load. The pipeline lowercases
-its input before Normalize, and the abbreviation lookup, boilerplate search
-and triage matching all compare exactly, so an uppercase entry would never
-match.
--}
 
 peekAbbreviationConfig :: Peeker Lua.Exception AbbreviationConfig
 peekAbbreviationConfig idx =

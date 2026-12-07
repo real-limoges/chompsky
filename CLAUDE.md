@@ -71,15 +71,16 @@ A new config key needs adding to its peeker's `peekKnownKeys` list as well as be
 
 ### I/O Layer
 
-- `IO/CsvInput.hs`: streams the `id`, `text` CSV a row at a time (`streamInputCsv`), throwing `ChompskyError` on a parse failure.
+- `IO/CsvInput.hs`: streams the `id`, `text` CSV a chunk at a time through cassava's incremental decoder (`streamInputCsv`), reporting each chunk's size in bytes and throwing `ChompskyError` on a parse failure.
 - `IO/Csv.hs`: builds extraction and review rows, and `withCsvOutput` writes them a row at a time to `PATH.partial`, renaming it to `PATH` only when the run completes.
-- `IO/Workers.hs`: `processStreaming` pre-builds scanner entries once, fully evaluates each row's result and hands it to a callback; it keeps nothing, so backfill memory stays flat.
+- `IO/Workers.hs`: `processStreaming` pre-builds scanner entries once, processes rows in batches of 64 per capability across threads, and hands each fully evaluated result to a callback in input order; memory is bounded by the batch.
 
 ### TUI (`TUI.hs`, `TUI/State.hs`, `TUI/Widgets.hs`)
 
 Brick-based terminal UI for backfill mode.
-The worker sends `BackfillEvent`s over an STM `TChan`; a bridge thread forwards them to Brick's `BChan`.
-It shows phase, progress bar, rate, ETA, flagged count and confidence tier breakdown.
+The worker sends lifecycle `BackfillEvent`s over an STM `TChan`, and a bridge thread forwards them to Brick's `BChan`.
+Per-row counts go into a `Progress` `TVar` instead, which a tick thread samples every 100 ms.
+It shows phase, a progress bar and ETA by bytes read against the file size, rate, flagged count and confidence tier breakdown.
 `BackfillFailed` halts it on a worker error.
 
 ### CLI (`CLI.hs`)
@@ -91,7 +92,8 @@ The separate `chompsky-trace` executable (`app/Trace.hs`) writes one `ProcessTra
 
 ## Docs
 
-`docs/reference/internal/` is committed and is the only part of `docs/` that code comments may cite.
+`docs/reference/internal/` is the only committed part of `docs/`.
+Code and comments never cite any of `docs/`; a comment states the reason itself.
 It holds `design-decisions.md` (edit-log replay, sentence breaks in Clean, the fuzzy model, the Lua sandbox, negation, word boundaries and plurals) and `trace-schema.md` (the trace JSON).
 
 ## Dependencies

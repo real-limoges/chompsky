@@ -33,14 +33,22 @@ buildEntries spec = go Map.empty (psEntries spec)
 
 buildOne :: ParserSpec -> Text -> SpecEntry -> ScannerEntry
 buildOne spec eid entry =
-    let cat = psCategory spec
-        parser = case psStrategy spec of
-            PhraseStrategy -> buildPhraseParser entry
-            VerbalStrategy -> buildVerbalParser spec entry
-            TriggerStrategy -> buildTriggerParser entry
-            MonetaryStrategy -> buildMonetaryParser entry
-            CaptureStrategy -> buildCaptureParser entry
-     in ScannerEntry eid cat parser
+    ScannerEntry
+        { seId = eid
+        , seCategory = psCategory spec
+        , seLeadChars = leadChars leading
+        , seParser = parser
+        }
+    where
+        (leading, parser) = case psStrategy spec of
+            PhraseStrategy -> (sePhrases entry, buildPhraseParser entry)
+            VerbalStrategy ->
+                ( psActionVerbs spec ++ seSynonyms entry ++ seSuffixExtra entry ++ psAdverbs spec
+                , buildVerbalParser spec entry
+                )
+            TriggerStrategy -> (seTriggers entry, buildTriggerParser entry)
+            MonetaryStrategy -> (seLabels entry, buildMonetaryParser entry)
+            CaptureStrategy -> (seTriggers entry, buildCaptureParser entry)
 
 buildPhraseParser :: SpecEntry -> Parser ExtractedValue
 buildPhraseParser entry =
@@ -55,34 +63,36 @@ buildVerbalParser spec entry =
         ]
     where
         tag = seTag entry
-        synonyms = seSynonyms entry
-        suffixExtra = seSuffixExtra entry
-        adverbs = psAdverbs spec
-        actionVerbs = psActionVerbs spec
-        suffixVerbs = psSuffixVerbs spec
         directPhrases = seDirectPhrases entry
+
+        actionVerbP = oneOfLits (psActionVerbs spec)
+        suffixVerbP = oneOfLits (psSuffixVerbs spec)
+        adverbP = oneOfLits (psAdverbs spec)
+        synonymP = oneOfLits (seSynonyms entry)
+        suffixSubjectP = oneOfLits (seSynonyms entry ++ seSuffixExtra entry)
+        directP = if null directPhrases then synonymP else oneOfLits directPhrases
 
         -- "replaced roof" / "updated kitchen": verb then synonym
         prefixForm = do
-            _ <- oneOfLits actionVerbs
+            _ <- actionVerbP
             ws
-            _ <- optional (oneOfLits adverbs <* ws)
-            _ <- oneOfLits synonyms
+            _ <- optional (adverbP <* ws)
+            _ <- synonymP
             TagWithYear tag <$> optionalYear
 
         -- "roof replaced" / "kitchen updated in 2020": synonym then verb
         suffixForm = do
-            _ <- oneOfLits (synonyms ++ suffixExtra)
+            _ <- suffixSubjectP
             ws
-            _ <- optional (oneOfLits adverbs <* ws)
-            _ <- oneOfLits suffixVerbs
+            _ <- optional (adverbP <* ws)
+            _ <- suffixVerbP
             TagWithYear tag <$> optionalYear
 
         -- "recently installed solar": adverb then direct phrase
         adverbDirectForm = do
-            _ <- oneOfLits adverbs
+            _ <- adverbP
             ws
-            _ <- oneOfLits (if null directPhrases then synonyms else directPhrases)
+            _ <- directP
             TagWithYear tag <$> optionalYear
 
 buildTriggerParser :: SpecEntry -> Parser ExtractedValue
@@ -91,11 +101,9 @@ buildTriggerParser entry = do
     _ <- optional ws
     YearValue <$> yearP
 
-{- | Label, optional bridge word, amount, optional frequency. Labels and
-bridges in the config may carry a trailing space and frequencies a leading
-one, so whitespace between the pieces is optional here, and every optional
-piece is wrapped in 'try' so a partial match backs out instead of failing
-the whole parse.
+{- | Label, optional bridge, amount, optional frequency. Config literals may
+carry their own spaces, so whitespace here is optional, and each optional
+piece is in 'try' so a partial match backs out instead of failing the parse.
 -}
 buildMonetaryParser :: SpecEntry -> Parser ExtractedValue
 buildMonetaryParser entry = do

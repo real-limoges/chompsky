@@ -2,7 +2,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | Run parser entries across cleaned text, collecting matches into an 'Extraction'.
+{- | Run parser entries at every word start in the cleaned text and collect
+the matches into an 'Extraction'.
+
+A match preceded by a negation word in the same sentence is flagged, not
+dropped. Negated hits stay in the hit list for traces and are left out of
+the 'Extraction', so negation is a filter over scanning rather than part of
+any parser.
+-}
 module Chompsky.Pipeline.Scanner
     ( scanAll
     , scanHits
@@ -13,6 +20,7 @@ import Data.Char (isAlphaNum, isSpace)
 import Data.List (find)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -83,8 +91,7 @@ precedingWords vec pos = goSkip (pos - 1)
             | isSentenceBreak i = []
             | otherwise = goSkip (i - 1) remaining
 
-        -- A newline, or sentence punctuation followed by whitespace. A decimal
-        -- point, as in "25.99", has a digit after it and is not a break.
+        -- A decimal point, as in "25.99", has a digit after it, so it is not a break.
         isSentenceBreak i =
             let c = VU.unsafeIndex vec i
              in c == '\n' || (c `elem` (".;?!" :: String) && isSpace (VU.unsafeIndex vec (i + 1)))
@@ -95,23 +102,18 @@ precedingWords vec pos = goSkip (pos - 1)
                 let word = T.toLower $ T.pack [VU.unsafeIndex vec j | j <- [cur .. wordEnd]]
                  in word : goSkip (cur - 1) (remaining - 1)
 
-{- | Run every entry across the input text, returning the merged 'Extraction'
-and the flat list of all hits (including negated ones, for trace consumers).
-Negated hits are kept in the hit list but dropped from the 'Extraction'; see
-docs/reference/internal/design-decisions.md ("Negation: scan then filter").
--}
+-- | The merged 'Extraction' and every hit, negated ones included.
 scanAll :: [ScannerEntry] -> Text -> (Extraction, [ScanHit])
 scanAll entries input =
-    let hits = concat [entryHits e (collectMatches (seParser e) input) | e <- entries]
+    let indexed = indexText input
+        hits = concat [entryHits e (collectMatches (seLeadChars e) (seParser e) indexed) | e <- entries]
      in (hitsToExtraction hits, hits)
 
--- | Convenience: every hit, flat. Negated hits included.
+-- | Every hit, negated ones included.
 scanHits :: [ScannerEntry] -> Text -> [ScanHit]
 scanHits entries input = snd (scanAll entries input)
 
-{- | Collapse 'ScanHit's into an 'Extraction': negated hits are dropped, and
-each category keeps its distinct values, sorted.
--}
+-- | Drops negated hits; each category keeps its distinct values, sorted.
 hitsToExtraction :: [ScanHit] -> Extraction
 hitsToExtraction hits =
     emptyExtraction {categories = Map.map Set.toList valuesByCategory}
@@ -141,34 +143,36 @@ entryHits entry =
             , shNegationWord = rmNegWord
             }
 
-{- | Run one parser at every word-start position. Emits every match, including
-those preceded by a negation word (the flag tells the caller).
--}
-collectMatches :: Parsec Void Text ExtractedValue -> Text -> [RawMatch]
-collectMatches p original = mapMaybe (\pos -> tryAt pos (V.unsafeIndex suffixVec pos)) wordStarts
+-- | The scanner's random-access view of one text, shared by every entry.
+data IndexedText = IndexedText
+    { itChars :: VU.Vector Char
+    , itSuffixes :: Vector Text
+    , itWordStarts :: [Int]
+    }
+
+indexText :: Text -> IndexedText
+indexText original =
+    IndexedText
+        { itChars = charVec
+        , itSuffixes = V.unfoldrExactN originalLen (\t -> (t, T.tail t)) original
+        , itWordStarts = filter atWordStart [0 .. originalLen - 1]
+        }
     where
         originalLen = T.length original
-
-        charVec :: VU.Vector Char
         charVec = VU.unfoldrExactN originalLen (\t -> (T.head t, T.tail t)) original
-
-        -- O(n) total: build all suffixes by incremental T.tail
-        suffixVec :: Vector Text
-        suffixVec = V.unfoldrExactN originalLen (\t -> (t, T.tail t)) original
-
-        wordStarts :: [Int]
-        wordStarts = filter atWordStart [0 .. originalLen - 1]
-
         atWordStart 0 = True
         atWordStart i = not (isAlphaNum (VU.unsafeIndex charVec (i - 1)))
 
-        -- Right-boundary guard: mirror the left-boundary check in 'precedingWords'
-        -- so a parser can't match in the middle of a longer word.
+collectMatches :: Set Char -> Parsec Void Text ExtractedValue -> IndexedText -> [RawMatch]
+collectMatches leads p IndexedText {itChars = charVec, itSuffixes, itWordStarts} =
+    mapMaybe (\pos -> tryAt pos (V.unsafeIndex itSuffixes pos)) (filter canStart itWordStarts)
+    where
+        canStart pos = VU.unsafeIndex charVec pos `Set.member` leads
+
+        -- 'itWordStarts' guards the left edge of a match; this guards the right.
         pBounded = p <* notFollowedBy (satisfy isAlphaNum)
 
-        -- Drive Megaparsec at the raw 'State' level (rather than 'runParser') so we
-        -- can read back the consumed length from 'stateOffset' to compute the match's
-        -- end offset, starting from this word-start position's suffix.
+        -- runParser' rather than runParser, so 'stateOffset' gives the match length.
         tryAt pos sfx =
             let (stAfter, result) = runParser' pBounded (initialState sfx)
              in case result of

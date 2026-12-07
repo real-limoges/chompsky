@@ -1,7 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
--- | Brick-based terminal UI for the backfill command.
+{- | Brick-based terminal UI for the backfill command.
+
+A bridge thread forwards worker events from the STM 'TChan' into Brick until
+the worker finishes or fails, and a tick thread samples the shared 'Progress'
+every 100 ms. 'runTUI' returns the final state; the caller decides what to
+print and how to exit from 'tsFinished' and 'tsPhase'.
+-}
 module Chompsky.TUI
     ( runTUI
     , formatSummary
@@ -15,30 +21,30 @@ import Brick.Widgets.Border (borderWithLabel, hBorder)
 import Brick.Widgets.Core (Padding (..), hBox, padLeft, str, vBox)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (TChan, atomically, readTChan)
+import Control.Concurrent.STM (TChan, TVar, atomically, readTChan, readTVarIO)
 import Control.Exception (bracket)
 import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.State (gets)
-import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Data.Time.Clock (getCurrentTime)
 import Graphics.Vty qualified as V
-import Graphics.Vty.CrossPlatform qualified as VtyCP
 import System.IO (BufferMode (..), hGetBuffering, hSetBuffering, stderr, stdout)
 
 import Chompsky.TUI.State
     ( Phase (..)
     , TUIState (..)
     , initialState
+    , sampleProgress
     , updateState
     )
 import Chompsky.TUI.Widgets (formatElapsed, formatEta, formatPct, formatRate, progressBar)
-import Chompsky.Types (BackfillEvent (..))
+import Chompsky.Types (BackfillEvent (..), Progress (..))
 
 type Name = ()
 
 data TUIEvent
     = TUIBackfillEvent BackfillEvent
-    | Tick
+    | Tick Progress
 
 app :: App TUIState TUIEvent Name
 app =
@@ -54,9 +60,10 @@ drawUI :: TUIState -> [Widget Name]
 drawUI st = [ui]
     where
         phase = tsPhase st
-        processed = tsProcessed st
-        total = tsTotal st
-        flagged = tsFlagged st
+        prog = tsProgress st
+        processed = pgProcessed prog
+        totalBytes = tsTotalBytes st
+        flagged = pgFlagged prog
         elapsed = tsElapsedSecs st
 
         phaseLabel = case phase of
@@ -69,25 +76,25 @@ drawUI st = [ui]
 
         confStr =
             "H:"
-                <> show (tsHighConf st)
+                <> show (pgHigh prog)
                 <> "  M:"
-                <> show (tsMedConf st)
+                <> show (pgMedium prog)
                 <> "  L:"
-                <> show (tsLowConf st)
+                <> show (pgLow prog)
 
         ui =
             borderWithLabel (str " chompsky ") $
                 vBox
                     [ hBox [str "Phase    ", str phaseLabel]
                     , hBorder
-                    , progressBar barWidth processed total
+                    , progressBar barWidth (pgBytesRead prog) totalBytes
                     , hBox
-                        [ str (show processed <> "/" <> show total)
+                        [ str (show processed <> " rows")
                         , padLeft Max (str (formatElapsed elapsed))
                         ]
                     , hBorder
                     , hBox [str "Rate     ", str (formatRate processed elapsed)]
-                    , hBox [str "ETA      ", str (formatEta total processed elapsed)]
+                    , hBox [str "ETA      ", str (formatEta totalBytes (pgBytesRead prog) elapsed)]
                     , hBorder
                     , hBox [str "Flagged  ", str (show flagged <> " (" <> formatPct flagged processed <> ")")]
                     , hBox [str "Conf.    ", str confStr]
@@ -102,60 +109,54 @@ handleEvent ev = case ev of
         modify (updateState now bev)
         finished <- gets tsFinished
         when finished halt
-    AppEvent Tick -> do
+    AppEvent (Tick p) -> do
         now <- liftIO getCurrentTime
-        modify $ \s -> case tsStartTime s of
-            Nothing -> s
-            Just t ->
-                let elapsed = realToFrac (diffUTCTime now t) :: Double
-                 in s {tsElapsedSecs = elapsed}
+        modify (sampleProgress now p)
     VtyEvent (V.EvKey V.KEsc _) -> halt
     VtyEvent (V.EvKey (V.KChar 'q') _) -> halt
     VtyEvent (V.EvKey (V.KChar 'c') [V.MCtrl]) -> halt
     _ -> pure ()
 
-{- | Bridge events from the worker 'TChan' into Brick until the worker
-finishes or fails, or the user quits. Returns the final state; the caller
-decides what to print and how to exit, using 'tsFinished' and 'tsPhase'.
--}
-runTUI :: TChan BackfillEvent -> IO TUIState
-runTUI chan = do
+-- | Show backfill progress until the worker finishes or fails, or the user quits.
+runTUI :: TChan BackfillEvent -> TVar Progress -> IO TUIState
+runTUI chan progressVar = do
     bchan <- newBChan 100
     withAsync (bridgeThread bchan) $ \_ ->
-        withAsync (tickThread bchan) $ \_ -> do
-            let buildVty = VtyCP.mkVty V.defaultConfig
-            initialVty <- buildVty
-            customMain initialVty buildVty (Just bchan) app initialState
+        withAsync (tickThread bchan) $ \_ ->
+            customMain Nothing (Just bchan) app initialState
     where
         bridgeThread bc = do
             ev <- atomically (readTChan chan)
             writeBChan bc (TUIBackfillEvent ev)
             case ev of
-                BackfillFinished -> pure ()
+                BackfillFinished _ -> pure ()
                 BackfillFailed _ -> pure ()
                 _ -> bridgeThread bc
         tickThread bc = do
             threadDelay 100_000
-            writeBChan bc Tick
+            p <- readTVarIO progressVar
+            writeBChan bc (Tick p)
             tickThread bc
 
 -- | One-line summary printed after a successful backfill.
 formatSummary :: TUIState -> String
 formatSummary st =
     "Done. Processed "
-        <> show (tsProcessed st)
+        <> show (pgProcessed prog)
         <> " rows ("
-        <> show (tsFlagged st)
+        <> show (pgFlagged prog)
         <> " flagged) in "
         <> formatElapsed (tsElapsedSecs st)
         <> ", "
-        <> formatRate (tsProcessed st) (tsElapsedSecs st)
+        <> formatRate (pgProcessed prog) (tsElapsedSecs st)
         <> " | Conf H:"
-        <> show (tsHighConf st)
+        <> show (pgHigh prog)
         <> " M:"
-        <> show (tsMedConf st)
+        <> show (pgMedium prog)
         <> " L:"
-        <> show (tsLowConf st)
+        <> show (pgLow prog)
+    where
+        prog = tsProgress st
 
 -- | Run an action with stdout/stderr set to line-buffering, restoring on exit.
 withLineBuffering :: IO a -> IO a
