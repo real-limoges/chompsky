@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run; runs on main finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      FOURMOLU_VERSION: 0.21.0.0
+      FOURMOLU_SHA256: aadf6931653df7b96f52014cf8eb4285a3e8778cd0b531499fc3ee013e1e00c7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install fourmolu
+        run: |
+          zip="fourmolu-${FOURMOLU_VERSION}-linux-x86_64.zip"
+          curl -fsSL -o "$RUNNER_TEMP/$zip" \
+            "https://github.com/fourmolu/fourmolu/releases/download/v${FOURMOLU_VERSION}/$zip"
+          echo "${FOURMOLU_SHA256}  $RUNNER_TEMP/$zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP/fourmolu"
+          chmod +x "$RUNNER_TEMP/fourmolu/fourmolu"
+          echo "$RUNNER_TEMP/fourmolu" >> "$GITHUB_PATH"
+      - run: make lint
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        id: setup
+        with:
+          ghc-version: "9.12.2"
+          cabal-version: latest
+      - name: Plan the build
+        run: |
+          cabal update
+          cabal build all --enable-tests --dry-run
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: cabal-${{ runner.os }}-ghc-${{ steps.setup.outputs.ghc-version }}-${{ hashFiles('dist-newstyle/cache/plan.json') }}
+          restore-keys: cabal-${{ runner.os }}-ghc-${{ steps.setup.outputs.ghc-version }}-
+      - run: make test

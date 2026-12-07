@@ -199,3 +199,15 @@ Run the test suite:
 ```bash
 cabal test
 ```
+
+Run every check CI runs (format check, `-Werror` build, tests):
+
+```bash
+make check
+```
+
+Turn on the pre-push hook, which runs `make check`, once per clone or worktree:
+
+```bash
+make setup
+```
