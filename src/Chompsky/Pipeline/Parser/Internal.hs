@@ -15,11 +15,12 @@ import Control.Monad (void)
 import Data.Char (isAlpha, isAlphaNum, isDigit)
 import Data.List (sortOn)
 import Data.Ord (Down (..))
+import Data.Set (Set)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void)
 import Text.Megaparsec
-import Text.Megaparsec.Char (char, space1, string')
+import Text.Megaparsec.Char (char, space1, string)
 
 import Chompsky.Types (ExtractedValue)
 
@@ -31,6 +32,8 @@ data ScannerEntry = ScannerEntry
     suffix (2-based) for duplicates within a spec.
     -}
     , seCategory :: Text
+    , seLeadChars :: Set Char
+    -- ^ The characters a match can start with
     , seParser :: Parser ExtractedValue
     }
 
@@ -53,13 +56,13 @@ yearP = do
 optionalYear :: Parser (Maybe Int)
 optionalYear =
     optional
-        ( try (ws *> string' "in" *> ws *> yearP)
+        ( try (ws *> string "in" *> ws *> yearP)
             <|> try (ws *> char '(' *> yearP <* char ')')
             <|> try (ws *> yearP)
         )
 
-{- | Match any one of the literals, case-insensitively, returning the literal
-as written in the config.
+{- | Match any one of the literals against lowercased text, returning the
+literal lowered.
 
 A literal ending in a letter also matches with @s@ or @es@ appended, so
 @"electronic device"@ matches @"electronic devices"@. Every surface form is
@@ -70,12 +73,13 @@ no plural forms.
 -}
 oneOfLits :: [Text] -> Parser Text
 oneOfLits [] = fail "oneOfLits: empty list"
-oneOfLits lits = choice (map litBounded (sortOn (Down . T.length . fst) (concatMap surfaceForms lits)))
+oneOfLits lits =
+    choice (map litBounded (sortOn (Down . T.length . fst) (concatMap (surfaceForms . T.toLower) lits)))
     where
         surfaceForms l
             | endsWith isAlpha l = [(l <> "es", l), (l <> "s", l), (l, l)]
             | otherwise = [(l, l)]
-        litBounded (surface, l) = try (l <$ string' surface <* rightBoundary surface)
+        litBounded (surface, l) = try (l <$ string surface <* rightBoundary surface)
         rightBoundary surface
             | endsWith isAlphaNum surface = notFollowedBy (satisfy isAlphaNum)
             | otherwise = pure ()

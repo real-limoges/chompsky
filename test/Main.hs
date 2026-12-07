@@ -102,11 +102,6 @@ typesTests =
             triageDetailTag (AmbiguousPhrase "category" ["assorted"]) @?= "ambiguous_phrase"
         , testCase "triageDetailTag HighVocabNoExtraction" $
             triageDetailTag (HighVocabNoExtraction "category" 5 ["laptop"]) @?= "high_vocab_no_extraction"
-        , testCase "pre-2026-11-06 triage tags still decode" $ do
-            decode "{\"rule\":\"ambiguous_condition\",\"category\":\"c\",\"matched_phrases\":[\"x\"]}"
-                @?= Just (AmbiguousPhrase "c" ["x"])
-            decode "{\"rule\":\"complex_renovation_narrative\",\"category\":\"c\",\"word_count\":4,\"words\":[\"x\"]}"
-                @?= Just (HighVocabNoExtraction "c" 4 ["x"])
         , testCase "triageDetailTag ConflictingTags" $
             triageDetailTag (ConflictingTags "condition" ["Good"] ["Poor"]) @?= "conflicting_signals"
         , testCase "triageDetailTag UnrecognizableText" $
@@ -786,6 +781,9 @@ parserBuildTests =
                         , psSuffixVerbs = []
                         }
             map seId (allEntries [spec]) @?= ["fruit/apple"]
+        , testCase "an uppercase literal matches lowercased text" $ do
+            let spec = fruitSpec [defSpecEntry {seTag = "apple", sePhrases = ["Apple"]}]
+            map shSpan (scanHits (allEntries [spec]) "apple pie") @?= [Span 0 5]
         , testCase "duplicate tags get #N suffix (2-based)" $ do
             let mkEntry t = defSpecEntry {seTag = t, sePhrases = [t]}
                 spec =

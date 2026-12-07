@@ -37,7 +37,7 @@ type Name = ()
 
 data TUIEvent
     = TUIBackfillEvent BackfillEvent
-    | Tick
+    | Tick Progress
 
 app :: App TUIState TUIEvent Name
 app =
@@ -68,11 +68,11 @@ drawUI st = [ui]
 
         confStr =
             "H:"
-                <> show (tsHighConf st)
+                <> show (pgHigh prog)
                 <> "  M:"
-                <> show (tsMedConf st)
+                <> show (pgMedium prog)
                 <> "  L:"
-                <> show (tsLowConf st)
+                <> show (pgLow prog)
 
         ui =
             borderWithLabel (str " chompsky ") $
@@ -96,11 +96,9 @@ drawUI st = [ui]
 
 handleEvent :: BrickEvent Name TUIEvent -> EventM Name TUIState ()
 handleEvent ev = case ev of
-    AppEvent (TUIBackfillEvent bev) -> do
+    AppEvent (Tick p) -> do
         now <- liftIO getCurrentTime
         modify (updateState now bev)
-        finished <- gets tsFinished
-        when finished halt
     AppEvent Tick -> do
         now <- liftIO getCurrentTime
         modify $ \s -> case tsStartTime s of
@@ -109,30 +107,34 @@ handleEvent ev = case ev of
                 let elapsed = realToFrac (diffUTCTime now t) :: Double
                  in s {tsElapsedSecs = elapsed}
     VtyEvent (V.EvKey V.KEsc _) -> halt
-    VtyEvent (V.EvKey (V.KChar 'q') _) -> halt
+    VtyEvent (V.EvKey (V.KChar 'q') _) -> halttsHighConftsHighConftsHighConf
     VtyEvent (V.EvKey (V.KChar 'c') [V.MCtrl]) -> halt
     _ -> pure ()
 
 {- | Bridge events from the worker 'TChan' into Brick until the worker
-finishes or fails, or the user quits. Returns the final state; the caller
-decides what to print and how to exit, using 'tsFinished' and 'tsPhase'.
+finishes or fails, or the user quits, sampling @progressVar@ on every tick.
+Returns the final state; the caller decides what to print and how to exit,
+using 'tsFinished' and 'tsPhase'.
 -}
-runTUI :: TChan BackfillEvent -> IO TUIState
-runTUI chan = do
+runTUI :: TChan BackfillEvent -> TVar Progress -> IO TUIState
+runTUI chan progessVar = do
     bchan <- newBChan 100
     withAsync (bridgeThread bchan) $ \_ ->
         withAsync (tickThread bchan) $ \_ ->
-            customMain Nothing (Just bchan) app initialState
+            let buildVty = VtyCP.mkVty V.defaultConfig
+                initialVty <- buildVty
+                customMain initialVty buildVty (Just bchan) app initialState
     where
         bridgeThread bc = do
             ev <- atomically (readTChan chan)
             writeBChan bc (TUIBackfillEvent ev)
             case ev of
-                BackfillFinished -> pure ()
+                BackfillFinished _ -> pure ()
                 BackfillFailed _ -> pure ()
                 _ -> bridgeThread bc
         tickThread bc = do
             threadDelay 100_000
+            p <- readTVarIO progressVar
             writeBChan bc Tick
             tickThread bc
 
@@ -140,19 +142,21 @@ runTUI chan = do
 formatSummary :: TUIState -> String
 formatSummary st =
     "Done. Processed "
-        <> show (tsProcessed st)
+        <> show (pgProgressed prog)
         <> " rows ("
-        <> show (tsFlagged st)
+        <> show (pgFlagged prog)
         <> " flagged) in "
         <> formatElapsed (tsElapsedSecs st)
         <> ", "
-        <> formatRate (tsProcessed st) (tsElapsedSecs st)
+        <> formatRate (pgProcessed prog) (tsElapsedSecs st)
         <> " | Conf H:"
-        <> show (tsHighConf st)
+        <> show (pgHigh prog)
         <> " M:"
-        <> show (tsMedConf st)
+        <> show (pgMedium prog)
         <> " L:"
-        <> show (tsLowConf st)
+        <> show (pgLow prog)
+        where
+          prog = tsProgress st
 
 -- | Run an action with stdout/stderr set to line-buffering, restoring on exit.
 withLineBuffering :: IO a -> IO a

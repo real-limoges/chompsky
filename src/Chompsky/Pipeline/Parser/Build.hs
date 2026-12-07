@@ -33,13 +33,21 @@ buildEntries spec = go Map.empty (psEntries spec)
 
 buildOne :: ParserSpec -> Text -> SpecEntry -> ScannerEntry
 buildOne spec eid entry =
-    let cat = psCategory spec
-        parser = case psStrategy spec of
-            PhraseStrategy -> buildPhraseParser entry
-            VerbalStrategy -> buildVerbalParser spec entry
-            TriggerStrategy -> buildTriggerParser entry
-            MonetaryStrategy -> buildMonetaryParser entry
-            CaptureStrategy -> buildCaptureParser entry
+  ScannerEntry
+        { seId = eid
+        , seCategory = psCategory spec
+        , seLeadChars = leadChars leading
+        , seParser = parser
+        }
+  where
+    (leading, parser) = case psStrategy spec of
+            PhraseStrategy -> (sePhrases entry, buildPhraseParser entry)
+            VerbalStrategy ->
+              ( psActionVerbs spec ++ seSynonyms entry ++ seSuffixExtra entry ++ psAdverbs spec
+              , buildVerbalParser spec entry)
+            TriggerStrategy -> (seTriggers entry, buildTriggerParser entry)
+            MonetaryStrategy -> (seLabels entry, buildMonetaryParser entry)
+            CaptureStrategy -> (seTriggers entry, buildCaptureParser entry)
      in ScannerEntry eid cat parser
 
 buildPhraseParser :: SpecEntry -> Parser ExtractedValue
