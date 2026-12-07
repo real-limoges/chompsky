@@ -3,7 +3,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
--- | Domain types for the extraction pipeline.
+{- | Domain types for the extraction pipeline.
+
+A 'TextEdit' span is an offset in the text as rebuilt so far, not in the
+stage's input, so a consumer replays a stage's edits in order to map them.
+-}
 module Chompsky.Types
     ( ExtractedValue (..)
     , Confidence (..)
@@ -25,6 +29,7 @@ module Chompsky.Types
     , Progress (..)
     , emptyProgress
     , countRow
+    , countBytes
     , emptyExtraction
     , confidenceToText
     ) where
@@ -90,8 +95,7 @@ data TriageDetail
     deriving anyclass (NFData)
 
 {- | Machine-readable tag for a 'TriageDetail' (e.g. @"long_remarks_no_signal"@).
-Tags name the rule, never a domain; the category a rule fired for travels
-in the detail's own @category@ field.
+It names the rule, never a domain; the category travels in the detail's @category@ field.
 -}
 triageDetailTag :: TriageDetail -> Text
 triageDetailTag = \case
@@ -154,9 +158,7 @@ data ScanHit = ScanHit
     deriving (Show, Eq, Generic)
     deriving anyclass (NFData)
 
-{- | One edit made by the Normalize or Clean stage. A stage's edits replay in
-order; see docs/reference/internal/design-decisions.md ("Edit-log replay invariant").
--}
+-- | One edit made by the Normalize or Clean stage.
 data TextEdit = TextEdit
     { teKind :: EditKind
     , teSpan :: Span
@@ -221,19 +223,18 @@ instance Exception ChompskyError where
 
 -- | Lifecycle events emitted by the backfill worker thread, consumed by the TUI.
 data BackfillEvent
-    = -- | Counting the input rows has begun.
-      InputFetchStarted
-    | -- | Input counted; carries the total row count.
-      InputFetchDone Int
-    | -- | All work finished and the output files are in place; carries the final totals
-      BackfillFinished
+    = -- | Input sized; carries its length in bytes.
+      InputSized Int
+    | -- | All work finished and the output files are in place; carries the final totals.
+      BackfillFinished Progress
     | -- | The worker failed; carries the error message. No further events follow.
       BackfillFailed Text
     deriving (Show, Eq)
 
 -- | Running totals for a backfill.
 data Progress = Progress
-    { pgProcessed :: Int
+    { pgBytesRead :: Int
+    , pgProcessed :: Int
     , pgFlagged :: Int
     , pgHigh :: Int
     , pgMedium :: Int
@@ -242,7 +243,7 @@ data Progress = Progress
     deriving (Show, Eq)
 
 emptyProgress :: Progress
-emptyProgress = Progress 0 0 0 0 0
+emptyProgress = Progress 0 0 0 0 0 0
 
 countRow :: Bool -> Confidence -> Progress -> Progress
 countRow flagged conf p =
@@ -255,6 +256,9 @@ countRow flagged conf p =
         }
     where
         tally tier = fromEnum (conf == tier)
+
+countBytes :: Int -> Progress -> Progress
+countBytes n p = p {pgBytesRead = pgBytesRead p + n}
 
 -- | Triage-stage configuration loaded from @triage.lua@.
 data TriageConfig = TriageConfig

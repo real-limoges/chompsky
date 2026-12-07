@@ -1,9 +1,20 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Shared parser type, 'ScannerEntry', and combinators used by Build.
+{- | The parser type, 'ScannerEntry', and the combinators the strategies in
+"Chompsky.Pipeline.Parser.Build" are made of.
+
+'oneOfLits' sets the matching rules for every literal in a spec. A literal
+ending in a letter also matches with @s@ or @es@ appended, so
+@"electronic device"@ matches @"electronic devices"@; irregular plurals must
+be listed. Surface forms are tried longest first, and one ending in a letter
+or digit must not run on into a longer word, so @"store in"@ cannot match
+inside @"store information"@. A literal ending in a space or punctuation
+carries its own boundary and gets no plural forms.
+-}
 module Chompsky.Pipeline.Parser.Internal
     ( Parser
     , ScannerEntry (..)
+    , leadChars
     , ws
     , yearP
     , optionalYear
@@ -16,6 +27,7 @@ import Data.Char (isAlpha, isAlphaNum, isDigit)
 import Data.List (sortOn)
 import Data.Ord (Down (..))
 import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void)
@@ -33,9 +45,13 @@ data ScannerEntry = ScannerEntry
     -}
     , seCategory :: Text
     , seLeadChars :: Set Char
-    -- ^ The characters a match can start with
+    -- ^ The characters a match can start with.
     , seParser :: Parser ExtractedValue
     }
+
+-- | First characters of the literals, lowered the way 'oneOfLits' lowers them.
+leadChars :: [Text] -> Set Char
+leadChars lits = Set.fromList [c | Just (c, _) <- map (T.uncons . T.toLower) lits]
 
 ws :: Parser ()
 ws = void space1
@@ -61,16 +77,7 @@ optionalYear =
             <|> try (ws *> yearP)
         )
 
-{- | Match any one of the literals against lowercased text, returning the
-literal lowered.
-
-A literal ending in a letter also matches with @s@ or @es@ appended, so
-@"electronic device"@ matches @"electronic devices"@. Every surface form is
-tried longest first, and one ending in a letter or digit must not run on
-into a longer word, so @"store in"@ cannot match inside @"store information"@.
-A literal ending in a space or punctuation carries its own boundary and gets
-no plural forms.
--}
+-- | Match any one of the literals, or a plural of one, returning the literal lowered.
 oneOfLits :: [Text] -> Parser Text
 oneOfLits [] = fail "oneOfLits: empty list"
 oneOfLits lits =
@@ -85,9 +92,8 @@ oneOfLits lits =
             | otherwise = pure ()
         endsWith p t = not (T.null t) && p (T.last t)
 
-{- | A dollar amount: optional @$@, digits with optional thousands commas,
-and an optional decimal part. A trailing sentence period (@"$25. thanks"@)
-is left unconsumed rather than failing the parse.
+{- | A dollar amount with optional @$@, thousands commas, and decimals. A
+sentence period, as in @"$25. thanks"@, is left unconsumed, not a failure.
 -}
 amountP :: Parser Double
 amountP = do

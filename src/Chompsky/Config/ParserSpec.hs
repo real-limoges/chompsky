@@ -154,9 +154,7 @@ peekParserSpec idx = retrieving "ParserSpec" $ do
     suffixVerbs <- peekFieldRaw (peekListOrNil peekText) "suffix_verbs" idx
     pure (ParserSpec version category strategy entries adverbs actionVerbs suffixVerbs)
 
-{- | Check that required fields are populated for the spec's strategy.
-Returns 'Left' with a descriptive message on the first violation found.
--}
+-- | Check the fields the spec's strategy needs; 'Left' names the first violation.
 validateSpec :: ParserSpec -> Either String ()
 validateSpec ps = checkSpecLevel >> mapM_ checkEntry (psEntries ps)
     where

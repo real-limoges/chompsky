@@ -1,7 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
--- | CSV output for extraction and review rows, written one row at a time.
+{- | CSV output for extraction and review rows, written one row at a time.
+
+'withCsvOutput' writes rows to @path.partial@ and renames it to @path@ only when the action finishes.
+If the action throws or is canceled, the partial file is deleted, so @path@ never holds a half-written run.
+-}
 module Chompsky.IO.Csv
     ( ExtractionRow (..)
     , ReviewRow (..)
@@ -32,11 +36,9 @@ data ExtractionRow = ExtractionRow
     , erExtractionJson :: Text
     -- ^ Full categories map serialized as JSON.
     , erNeedsLlm :: Bool
-    -- ^ Whether this row was flagged for LLM review.
     , erConfidence :: Text
     -- ^ Confidence tier as text (@"high"@, @"medium"@, @"low"@).
     , erConfidenceScore :: Double
-    -- ^ Raw numeric confidence score.
     , erParsedAt :: Text
     -- ^ ISO-8601 timestamp of when the row was parsed.
     }
@@ -45,7 +47,6 @@ data ExtractionRow = ExtractionRow
 data ReviewRow = ReviewRow
     { rrRowId :: Text
     , rrRemarksClean :: Text
-    -- ^ Cleaned remark text.
     , rrTriageReason :: Text
     -- ^ Comma-joined tags of the triage rules that fired.
     , rrTriageDetails :: Text
@@ -83,12 +84,7 @@ toReviewRow row (ProcessResult ext cleaned)
 toJsonText :: Aeson.ToJSON a => a -> Text
 toJsonText = decodeUtf8 . BL.toStrict . Aeson.encode
 
-{- | Open a CSV for row-at-a-time writing: write the header, hand the caller a
-function that appends one row, and move the file into place at @path@ only
-once the action finishes. Rows go to @path.partial@ until then, and if the
-action throws or is cancelled the partial file is deleted, so @path@ never
-holds a half-written run.
--}
+-- | Write the header, hand the action a function that appends one row, and publish the file at @path@.
 withCsvOutput ::
     forall row a.
     (DefaultOrdered row, ToNamedRecord row) =>

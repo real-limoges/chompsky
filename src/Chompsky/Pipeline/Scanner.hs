@@ -2,7 +2,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | Run parser entries across cleaned text, collecting matches into an 'Extraction'.
+{- | Run parser entries at every word start in the cleaned text and collect
+the matches into an 'Extraction'.
+
+A match preceded by a negation word in the same sentence is flagged, not
+dropped. Negated hits stay in the hit list for traces and are left out of
+the 'Extraction', so negation is a filter over scanning rather than part of
+any parser.
+-}
 module Chompsky.Pipeline.Scanner
     ( scanAll
     , scanHits
@@ -13,6 +20,7 @@ import Data.Char (isAlphaNum, isSpace)
 import Data.List (find)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -94,23 +102,18 @@ precedingWords vec pos = goSkip (pos - 1)
                 let word = T.toLower $ T.pack [VU.unsafeIndex vec j | j <- [cur .. wordEnd]]
                  in word : goSkip (cur - 1) (remaining - 1)
 
-{- | Run every entry across the input, returning the merged 'Extraction' and
-every hit. Negated hits stay in the hit list but not in the 'Extraction'; see
-docs/reference/internal/design-decisions.md ("Negation: scan then filter").
--}
+-- | The merged 'Extraction' and every hit, negated ones included.
 scanAll :: [ScannerEntry] -> Text -> (Extraction, [ScanHit])
 scanAll entries input =
     let indexed = indexText input
-        hits = concat [entryHits e (collectMatches (seLeadChars e) (seParser e) indexed ) | e <- entries]
+        hits = concat [entryHits e (collectMatches (seLeadChars e) (seParser e) indexed) | e <- entries]
      in (hitsToExtraction hits, hits)
 
 -- | Every hit, negated ones included.
 scanHits :: [ScannerEntry] -> Text -> [ScanHit]
 scanHits entries input = snd (scanAll entries input)
 
-{- | Collapse 'ScanHit's into an 'Extraction': negated hits are dropped, and
-each category keeps its distinct values, sorted.
--}
+-- | Drops negated hits; each category keeps its distinct values, sorted.
 hitsToExtraction :: [ScanHit] -> Extraction
 hitsToExtraction hits =
     emptyExtraction {categories = Map.map Set.toList valuesByCategory}
@@ -160,12 +163,12 @@ indexText original =
         atWordStart 0 = True
         atWordStart i = not (isAlphaNum (VU.unsafeIndex charVec (i - 1)))
 
--- | Run one parser at every word start. Negated matches are kept and flagged.
-collectMatches :: Set Char -> Parsec Void Text ExtractedValu -> IndexedText -> [RawMatch]
+collectMatches :: Set Char -> Parsec Void Text ExtractedValue -> IndexedText -> [RawMatch]
 collectMatches leads p IndexedText {itChars = charVec, itSuffixes, itWordStarts} =
     mapMaybe (\pos -> tryAt pos (V.unsafeIndex itSuffixes pos)) (filter canStart itWordStarts)
     where
-      canStart pos = VU.unsafeIndex charVec pos `Set.member` leads
+        canStart pos = VU.unsafeIndex charVec pos `Set.member` leads
+
         -- 'itWordStarts' guards the left edge of a match; this guards the right.
         pBounded = p <* notFollowedBy (satisfy isAlphaNum)
 

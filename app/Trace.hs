@@ -35,7 +35,7 @@ main = do
         emit = BL.putStrLn . Aeson.encode . traceOne
     case optInput of
         Nothing -> stdinRemarks >>= mapM_ emit
-        Just path -> withErrorBoundary "tracing input CSV" (streamInputCsv path (emit . rowText))
+        Just path -> withErrorBoundary "tracing input CSV" (streamInputCsv path (\_ -> pure ()) (emit . rowText))
 
 stdinRemarks :: IO [Text]
 stdinRemarks = filter (not . T.null) . T.lines <$> TIO.getContents

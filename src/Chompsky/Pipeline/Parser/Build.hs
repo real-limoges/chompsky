@@ -33,22 +33,22 @@ buildEntries spec = go Map.empty (psEntries spec)
 
 buildOne :: ParserSpec -> Text -> SpecEntry -> ScannerEntry
 buildOne spec eid entry =
-  ScannerEntry
+    ScannerEntry
         { seId = eid
         , seCategory = psCategory spec
         , seLeadChars = leadChars leading
         , seParser = parser
         }
-  where
-    (leading, parser) = case psStrategy spec of
+    where
+        (leading, parser) = case psStrategy spec of
             PhraseStrategy -> (sePhrases entry, buildPhraseParser entry)
             VerbalStrategy ->
-              ( psActionVerbs spec ++ seSynonyms entry ++ seSuffixExtra entry ++ psAdverbs spec
-              , buildVerbalParser spec entry)
+                ( psActionVerbs spec ++ seSynonyms entry ++ seSuffixExtra entry ++ psAdverbs spec
+                , buildVerbalParser spec entry
+                )
             TriggerStrategy -> (seTriggers entry, buildTriggerParser entry)
             MonetaryStrategy -> (seLabels entry, buildMonetaryParser entry)
             CaptureStrategy -> (seTriggers entry, buildCaptureParser entry)
-     in ScannerEntry eid cat parser
 
 buildPhraseParser :: SpecEntry -> Parser ExtractedValue
 buildPhraseParser entry =
@@ -101,11 +101,9 @@ buildTriggerParser entry = do
     _ <- optional ws
     YearValue <$> yearP
 
-{- | Label, optional bridge word, amount, optional frequency. Labels and
-bridges in the config may carry a trailing space and frequencies a leading
-one, so whitespace between the pieces is optional here, and every optional
-piece is wrapped in 'try' so a partial match backs out instead of failing
-the whole parse.
+{- | Label, optional bridge, amount, optional frequency. Config literals may
+carry their own spaces, so whitespace here is optional, and each optional
+piece is in 'try' so a partial match backs out instead of failing the parse.
 -}
 buildMonetaryParser :: SpecEntry -> Parser ExtractedValue
 buildMonetaryParser entry = do

@@ -2,6 +2,7 @@
 
 module Main (main) where
 
+import Control.Concurrent.STM (newTVarIO)
 import Control.Exception (throwIO, try)
 import Data.Aeson (FromJSON, Object, ToJSON, Value (..), decode, encode, toJSON)
 import Data.Aeson.Key qualified as Key
@@ -11,13 +12,14 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isSuffixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import Data.Time.Clock (UTCTime)
+import Data.Time.Clock (UTCTime, addUTCTime)
 import Data.Time.Format.ISO8601 (iso8601ParseM)
 import HsLua.Core qualified as Lua
-import System.Directory (copyFile, createDirectoryIfMissing, getCurrentDirectory, listDirectory)
+import System.Directory (copyFile, createDirectoryIfMissing, getCurrentDirectory, getFileSize, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty
@@ -32,7 +34,7 @@ import Chompsky.Config.ParserSpec
     , validateSpec
     )
 import Chompsky.IO.Csv (ExtractionRow (..), ReviewRow (..), toExtractionRow, toReviewRow, withCsvOutput)
-import Chompsky.IO.CsvInput (readInputCsv, readInputCsvLimit)
+import Chompsky.IO.CsvInput (readInputCsv, readInputCsvLimit, streamInputCsv)
 import Chompsky.IO.Workers (processStreaming)
 import Chompsky.Pipeline (ProcessResult (..), processRemarkPure, processRemarkTraced)
 import Chompsky.Pipeline.Fuzzy (fuzzyConfidence)
@@ -43,6 +45,7 @@ import Chompsky.TUI.State
     ( Phase (..)
     , TUIState (..)
     , initialState
+    , sampleProgress
     , updateState
     )
 import Chompsky.TUI.Widgets (formatElapsed, formatEta, formatPct, formatRate)
@@ -75,10 +78,6 @@ main = do
             , scanRoundTripTests cfg
             , traceSchemaTests cfg
             ]
-
--- ---------------------------------------------------------------------------
--- Types
--- ---------------------------------------------------------------------------
 
 typesTests :: TestTree
 typesTests =
@@ -142,10 +141,6 @@ jsonRoundtrip val = do
     let decoded = decode (encode val)
     decoded @?= Just val
 
--- ---------------------------------------------------------------------------
--- Config loading
--- ---------------------------------------------------------------------------
-
 configTests :: AppConfig -> TestTree
 configTests cfg =
     testGroup
@@ -164,10 +159,6 @@ configTests cfg =
             tcLongNoSignalThreshold tc @?= 40
             tcVocabThreshold tc @?= 3
         ]
-
--- ---------------------------------------------------------------------------
--- ParserSpec validation
--- ---------------------------------------------------------------------------
 
 parserSpecTests :: TestTree
 parserSpecTests =
@@ -212,7 +203,7 @@ assertLeft = \case
     Left _ -> pure ()
     Right () -> assertFailure "expected validation to fail"
 
--- All-empty SpecEntry; tests set only the fields under test via record update.
+-- | An all-empty 'SpecEntry'; each test sets only the fields it needs.
 defSpecEntry :: SpecEntry
 defSpecEntry =
     SpecEntry
@@ -254,10 +245,6 @@ validVerbalSpec =
         , psActionVerbs = ["inspected"]
         , psSuffixVerbs = ["inspected"]
         }
-
--- ---------------------------------------------------------------------------
--- Pipeline integration tests
--- ---------------------------------------------------------------------------
 
 pipelineTests :: AppConfig -> TestTree
 pipelineTests cfg =
@@ -322,7 +309,6 @@ pipelineTests cfg =
                 let result = runPipeline cfg "store in cool dry place."
                 assertHasCategory "note" result
             , testCase "trigger does not fire inside a longer word" $ do
-                -- "store in" must not match the start of "store information".
                 let result = runPipeline cfg "store information sheet."
                 assertNoCategory "note" result
             , testCase "capture stops at a line break" $
@@ -378,7 +364,6 @@ pipelineTests cfg =
         , testGroup
             "Normalization"
             [ testCase "abbreviations are expanded before matching" $ do
-                -- "qty" expands to "quantity" per config/abbreviations.lua
                 let result = runPipeline cfg "qty of electronics in stock"
                 unCleanedText (prCleanedText (prResult result)) @?= "quantity of electronics in stock"
                 assertHasCategory "category" result
@@ -388,7 +373,6 @@ pipelineTests cfg =
             [ testCase "phone numbers are stripped" $ do
                 let result = runPipeline cfg "call 555-123-4567 about electronics"
                 assertHasCategory "category" result
-                -- phone number should not interfere with extraction
                 let cleaned = unCleanedText (prCleanedText (prResult result))
                 assertBool "phone should be stripped" $
                     not (T.isInfixOf "555-123-4567" cleaned)
@@ -427,10 +411,6 @@ pipelineTests cfg =
             ]
         ]
 
--- ---------------------------------------------------------------------------
--- Triage tests
--- ---------------------------------------------------------------------------
-
 triageTests :: AppConfig -> TestTree
 triageTests cfg =
     testGroup
@@ -450,7 +430,7 @@ triageTests cfg =
             assertBool "confidence score should be positive" $
                 confidenceScore ext > 0
         , testCase "ambiguous phrase triggers flag" $ do
-            -- "assorted" is in the triage config's ambiguous phrases for "category"
+            -- config/triage.lua lists "assorted" as ambiguous for "category".
             let ext = extraction (runPipeline cfg "pallet of assorted goods")
             triageDetails ext @?= [AmbiguousPhrase "category" ["assorted"]]
             needsLlm ext @?= True
@@ -485,10 +465,6 @@ emptyTriageConfig =
         , tcVocabThreshold = 1000
         , tcUnrecognizableRatioThreshold = 1.0
         }
-
--- ---------------------------------------------------------------------------
--- CSV building tests
--- ---------------------------------------------------------------------------
 
 csvBuildTests :: AppConfig -> TestTree
 csvBuildTests cfg =
@@ -539,10 +515,6 @@ csvBuildTests cfg =
                 files @?= ["out.csv"]
         ]
 
--- ---------------------------------------------------------------------------
--- CSV input tests
--- ---------------------------------------------------------------------------
-
 csvInputTests :: TestTree
 csvInputTests =
     testGroup
@@ -570,6 +542,32 @@ csvInputTests =
                 BL.writeFile path "\xEF\xBB\xBFid,text\n1,first remark\n"
                 rows <- readInputCsv path
                 map rowId rows @?= ["1"]
+        , testCase "streamInputCsv reports every byte of the file" $
+            withSystemTempDirectory "chompsky-test" $ \dir -> do
+                let path = dir </> "in.csv"
+                BL.writeFile path "\xEF\xBB\xBFid,text\n1,electronics\n2,furniture\n"
+                bytesRef <- newIORef 0
+                idsRef <- newIORef []
+                streamInputCsv path (\n -> modifyIORef' bytesRef (+ n)) (\row -> modifyIORef' idsRef (rowId row :))
+                size <- getFileSize path
+                bytes <- readIORef bytesRef
+                fromIntegral bytes @?= size
+                ids <- reverse <$> readIORef idsRef
+                ids @?= ["1", "2"]
+        , testCase "a bad row past the limit is not reported" $
+            withSystemTempDirectory "chompsky-test" $ \dir -> do
+                let path = dir </> "in.csv"
+                BL.writeFile path "id,text\n1,electronics\n2,\"unclosed\n"
+                rows <- readInputCsvLimit path 1
+                map rowId rows @?= ["1"]
+        , testCase "an unclosed quote at end of file is a parse error" $
+            withSystemTempDirectory "chompsky-test" $ \dir -> do
+                let path = dir </> "in.csv"
+                BL.writeFile path "id,text\n1,electronics\n2,\"unclosed\n"
+                outcome <- try (readInputCsv path)
+                case outcome of
+                    Left (ChompskyError _) -> pure ()
+                    Right rows -> assertFailure ("expected a parse error, read rows " <> show (map rowId rows))
         ]
 
 withTestCsv :: (FilePath -> IO ()) -> IO ()
@@ -579,53 +577,45 @@ withTestCsv action =
         BL.writeFile path "id,text\n1,first remark\n2,second remark\n3,third remark\n"
         action path
 
--- ---------------------------------------------------------------------------
--- Fuzzy confidence (hazy integration)
--- ---------------------------------------------------------------------------
-
 fuzzyTests :: TestTree
 fuzzyTests =
     testGroup
         "Fuzzy confidence"
-        [ testCase "many features, no ambiguity → High" $ do
+        [ testCase "many features and no ambiguity score High" $ do
             let (score, tier) = fuzzyConfidence 8 0
             tier @?= High
-            assertBool "score should be >= 0.65" (score >= 0.65)
-        , testCase "some features, no ambiguity → High" $
+            assertBool "score should be at least 0.65" (score >= 0.65)
+        , testCase "some features and no ambiguity score High" $
             snd (fuzzyConfidence 3 0) @?= High
         , testCase "features at the clamp ceiling stay High" $ do
             snd (fuzzyConfidence 10 0) @?= High
             snd (fuzzyConfidence 50 0) @?= High
-        , testCase "nothing extracted, no ambiguity → Low" $
+        , testCase "nothing extracted and no ambiguity score Low" $
             snd (fuzzyConfidence 0 0) @?= Low
         , testCase "nothing extracted never outscores one feature"
             $ assertBool "0 features with flags should not beat 1 feature"
             $ fst (fuzzyConfidence 0 2) <= fst (fuzzyConfidence 1 1)
-        , testCase "some features, mild ambiguity → Medium" $ do
+        , testCase "some features and mild ambiguity score Medium" $ do
             let (score, tier) = fuzzyConfidence 3 1
             tier @?= Medium
-            assertBool "score should be >= 0.35" (score >= 0.35)
-        , testCase "some features, severe ambiguity → Low" $ do
+            assertBool "score should be at least 0.35" (score >= 0.35)
+        , testCase "some features and severe ambiguity score Low" $ do
             let (score, tier) = fuzzyConfidence 3 3
             tier @?= Low
-            assertBool "score should be < 0.35" (score < 0.35)
-        , testCase "many features, severe ambiguity → Low" $ do
+            assertBool "score should be below 0.35" (score < 0.35)
+        , testCase "many features and severe ambiguity score Low" $ do
             let (score, tier) = fuzzyConfidence 8 4
             tier @?= Low
-            assertBool "score should be < 0.35" (score < 0.35)
+            assertBool "score should be below 0.35" (score < 0.35)
         , testCase "severe ambiguity drives score down" $ do
             let (highAmb, _) = fuzzyConfidence 3 3
             let (lowAmb, _) = fuzzyConfidence 3 0
             assertBool "more ambiguity should lower score" (highAmb < lowAmb)
-        , testCase "score is clamped within [0,1]" $ do
+        , testCase "score is clamped between 0 and 1" $ do
             let (score, _tier) = fuzzyConfidence 100 100
             assertBool "score should be <= 1.0" (score <= 1.0)
             assertBool "score should be >= 0.0" (score >= 0.0)
         ]
-
--- ---------------------------------------------------------------------------
--- Trace (Tier 2) tests
--- ---------------------------------------------------------------------------
 
 traceTests :: AppConfig -> TestTree
 traceTests cfg =
@@ -677,7 +667,7 @@ traceTests cfg =
         , testGroup
             "normalize edits"
             [ testCase "word-level abbreviation produces an AbbrevWord edit" $ do
-                -- "qty" expands to "quantity" per config/abbreviations.lua
+                -- config/abbreviations.lua expands "qty" to "quantity".
                 let pt = processRemarkTraced cfg "qty of electronics"
                 assertBool "expected an AbbrevWord edit for qty" $
                     any
@@ -719,7 +709,7 @@ traceTests cfg =
                 assertBool "expected WhitespaceCollapsed edit" $
                     any (\e -> teKind e == WhitespaceCollapsed) (ptCleanEdits pt)
             , testCase "boilerplate past min_position produces a BoilerplateStripped edit" $ do
-                -- min_position is 50; make sure the phrase sits past that offset
+                -- config/boilerplate.lua sets min_position to 50, so the phrase sits past offset 50.
                 let pt =
                         processRemarkTraced
                             cfg
@@ -760,10 +750,6 @@ replayEdits edits t0 = foldl step (Right t0) edits
              in if found == teBefore e
                     then Right (T.take s t <> teAfter e <> T.drop end t)
                     else Left (show (teKind e) <> " at " <> show (s, end) <> " found " <> show found)
-
--- ---------------------------------------------------------------------------
--- Parser.Build: stable entry IDs
--- ---------------------------------------------------------------------------
 
 parserBuildTests :: TestTree
 parserBuildTests =
@@ -823,6 +809,10 @@ parserBuildTests =
         , testCase "the longest literal wins whatever the config order" $ do
             let spec = fruitSpec [defSpecEntry {seTag = "pie", sePhrases = ["apple", "apple pie"]}]
             map shSpan (scanHits (allEntries [spec]) "apple pie") @?= [Span 0 9]
+        , testCase "a phrase entry leads with its phrases' first characters" $
+            map seLeadChars (allEntries [validPhraseSpec]) @?= [Set.fromList "p"]
+        , testCase "a verbal entry leads with verbs, synonyms, and adverbs" $
+            map seLeadChars (allEntries [validVerbalSpec]) @?= [Set.fromList "irs"]
         ]
     where
         fruitSpec entries =
@@ -836,10 +826,6 @@ parserBuildTests =
                 , psSuffixVerbs = []
                 }
 
--- ---------------------------------------------------------------------------
--- TUI state transitions
--- ---------------------------------------------------------------------------
-
 fixedTime :: UTCTime
 fixedTime = read "2026-04-17 00:00:00 UTC"
 
@@ -849,37 +835,34 @@ tuiStateTests =
         "TUI state"
         [ testCase "initial state is Fetching with zeroed counters" $ do
             tsPhase initialState @?= Fetching
-            tsTotal initialState @?= 0
-            tsProcessed initialState @?= 0
+            tsTotalBytes initialState @?= 0
+            tsProgress initialState @?= emptyProgress
             tsFinished initialState @?= False
-        , testCase "InputFetchDone moves to Processing and records total" $ do
-            let st = updateState fixedTime (InputFetchDone 7) initialState
+        , testCase "InputSized moves to Processing and records the size" $ do
+            let st = updateState fixedTime (InputSized 7) initialState
             tsPhase st @?= Processing
-            tsTotal st @?= 7
+            tsTotalBytes st @?= 7
             tsStartTime st @?= Just fixedTime
-        , testCase "ItemProcessed increments counters by confidence tier" $ do
-            let st0 = updateState fixedTime (InputFetchDone 3) initialState
-                st1 = updateState fixedTime (ItemProcessed True High) st0
-                st2 = updateState fixedTime (ItemProcessed False Medium) st1
-                st3 = updateState fixedTime (ItemProcessed True Low) st2
-            tsProcessed st3 @?= 3
-            tsFlagged st3 @?= 2
-            tsHighConf st3 @?= 1
-            tsMedConf st3 @?= 1
-            tsLowConf st3 @?= 1
-        , testCase "BackfillFinished marks Done and finished" $ do
-            let st = updateState fixedTime BackfillFinished initialState
+        , testCase "countRow tallies rows by flag and confidence tier" $ do
+            let p = countRow True Low (countRow False Medium (countRow True High emptyProgress))
+            p @?= Progress {pgBytesRead = 0, pgProcessed = 3, pgFlagged = 2, pgHigh = 1, pgMedium = 1, pgLow = 1}
+        , testCase "a sample sets progress and elapsed time" $ do
+            let st0 = updateState fixedTime (InputSized 3) initialState
+                later = addUTCTime 2 fixedTime
+                st1 = sampleProgress later (countRow True High emptyProgress) st0
+            pgProcessed (tsProgress st1) @?= 1
+            tsElapsedSecs st1 @?= 2
+        , testCase "BackfillFinished marks Done and keeps the final totals" $ do
+            let final = countRow False High emptyProgress
+                st = updateState fixedTime (BackfillFinished final) initialState
             tsPhase st @?= Done
             tsFinished st @?= True
+            tsProgress st @?= final
         , testCase "BackfillFailed marks Failed and finished" $ do
             let st = updateState fixedTime (BackfillFailed "boom") initialState
             tsPhase st @?= Failed "boom"
             tsFinished st @?= True
         ]
-
--- ---------------------------------------------------------------------------
--- TUI widget formatters
--- ---------------------------------------------------------------------------
 
 tuiWidgetsTests :: TestTree
 tuiWidgetsTests =
@@ -889,27 +872,23 @@ tuiWidgetsTests =
             formatElapsed 0 @?= "00:00"
             formatElapsed 65 @?= "01:05"
             formatElapsed 3599 @?= "59:59"
-        , testCase "formatRate returns a dash until elapsed > 0" $
+        , testCase "formatRate returns a dash until time has passed" $
             formatRate 100 0 @?= "-"
         , testCase "formatRate reports rows/sec with no decimals" $
             formatRate 100 10 @?= "10 rows/sec"
-        , testCase "formatEta returns --- until 5 items processed" $ do
+        , testCase "formatEta returns --- until some work is done" $
             formatEta 100 0 10 @?= "---"
-            formatEta 100 4 10 @?= "---"
-        , testCase "formatEta returns --- when elapsed is zero" $
+        , testCase "formatEta returns --- for the first second" $ do
             formatEta 100 10 0 @?= "---"
+            formatEta 100 10 0.5 @?= "---"
         , testCase "formatEta projects mm:ss from current rate" $
-            -- 10 items in 10s -> 1 row/s; 90 remaining -> 90s -> 01:30
+            -- 10 units in 10 seconds is 1 a second, so the 90 left take 01:30.
             formatEta 100 10 10 @?= "01:30"
         , testCase "formatPct handles empty denominator" $
             formatPct 5 0 @?= "0.0%"
         , testCase "formatPct reports one decimal" $
             formatPct 1 4 @?= "25.0%"
         ]
-
--- ---------------------------------------------------------------------------
--- IO.Workers: processStreaming
--- ---------------------------------------------------------------------------
 
 workersTests :: AppConfig -> TestTree
 workersTests cfg =
@@ -947,11 +926,13 @@ workersTests cfg =
                     rid @?= "only"
                     assertBool "expected category map populated" (Map.member "category" cats)
                 _ -> assertFailure "expected exactly one callback invocation"
+        , testCase "rows past one batch keep their order" $ do
+            let rows = [InputRow (T.pack (show i)) "electronics" | i <- [1 .. 1000 :: Int]]
+            seenRef <- newIORef []
+            processStreaming cfg (`mapM_` rows) (\row _ -> modifyIORef' seenRef (rowId row :))
+            seen <- readIORef seenRef
+            reverse seen @?= map rowId rows
         ]
-
--- ---------------------------------------------------------------------------
--- CLI error boundary
--- ---------------------------------------------------------------------------
 
 cliTests :: TestTree
 cliTests =
@@ -979,7 +960,7 @@ backfillTests cfg =
                 case outcome of
                     Left (ChompskyError _) -> pure ()
                     Right () -> assertFailure "expected the worker to throw"
-                assertBool "worker must not report BackfillFinished" (BackfillFinished `notElem` events)
+                assertBool "worker must not report BackfillFinished" (not (any isFinished events))
         , testCase "writes both files and finishes" $
             withSystemTempDirectory "chompsky-test" $ \dir -> do
                 let input = dir </> "in.csv"
@@ -987,7 +968,7 @@ backfillTests cfg =
                 BL.writeFile input "id,text\n1,electronics\n"
                 (events, outcome) <- runWorker opts
                 either (\(ChompskyError msg) -> assertFailure msg) pure outcome
-                lastMaybe events @?= Just BackfillFinished
+                last events @?= BackfillFinished (countBytes 22 (countRow False Low emptyProgress))
                 extractions <- TIO.readFile (bfOutput opts)
                 -- parsed_at is the last column, and an ISO-8601 time has no comma.
                 case T.lines extractions of
@@ -1004,14 +985,13 @@ backfillTests cfg =
             BackfillOpts {bfInput = input, bfOutput = dir </> "out.csv", bfReviews = dir </> "reviews.csv"}
         runWorker opts = do
             ref <- newIORef []
-            outcome <- try (backfillWorker cfg opts (\ev -> modifyIORef' ref (ev :)))
+            progressVar <- newTVarIO emptyProgress
+            outcome <- try (backfillWorker cfg opts progressVar (\ev -> modifyIORef' ref (ev :)))
             events <- reverse <$> readIORef ref
             pure (events, outcome)
-        lastMaybe xs = if null xs then Nothing else Just (last xs)
-
--- ---------------------------------------------------------------------------
--- Config sandbox and validation
--- ---------------------------------------------------------------------------
+        isFinished = \case
+            BackfillFinished _ -> True
+            _ -> False
 
 configSandboxTests :: TestTree
 configSandboxTests =
@@ -1079,10 +1059,7 @@ assertConfigRejected name contents =
             Left (_ :: Lua.Exception) -> pure ()
             Right _ -> assertFailure ("expected " <> name <> " to be rejected")
 
--- ---------------------------------------------------------------------------
--- Scanner round-trip: hitsToExtraction . scanHits == fst . scanAll
--- ---------------------------------------------------------------------------
-
+-- | 'hitsToExtraction' over 'scanHits' gives the same categories as 'scanAll'.
 scanRoundTripTests :: AppConfig -> TestTree
 scanRoundTripTests cfg =
     testGroup
@@ -1102,10 +1079,7 @@ scanRoundTripTests cfg =
             ]
         ]
 
--- ---------------------------------------------------------------------------
--- ProcessTrace JSON schema: pin the top-level key set fugue depends on.
--- ---------------------------------------------------------------------------
-
+-- | The top-level 'ProcessTrace' JSON keys that fugue reads.
 traceSchemaKeys :: [Text]
 traceSchemaKeys =
     [ "input"
@@ -1157,9 +1131,7 @@ assertObjectKeys label val expected = case val of
     Object o -> objectKeys o @?= sort expected
     _ -> assertFailure (label <> ": expected a JSON object")
 
--- ---------------------------------------------------------------------------
 -- Pipeline test helpers
--- ---------------------------------------------------------------------------
 
 data PipelineResult = PipelineResult
     { extraction :: Extraction

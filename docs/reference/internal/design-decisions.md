@@ -110,7 +110,7 @@ Two loader-level checks sit on top of the sandbox:
 - Literals are rejected when blank: `validateSpec` rejects blank entries in every parser-spec list and a blank tag for every strategy, and `loadLuaFile` in `Config.hs` rejects blank abbreviation keys, boilerplate phrases and triage phrases and words.
   A blank literal matches the empty string at every position, and `T.breakOn ""` calls `error`.
 - Abbreviation keys, boilerplate phrases and triage phrases and words are lowercased at load, because the pipeline lowercases its input and those lookups compare exactly.
-  Parser-spec literals need no lowercasing: the scanner matches them with Megaparsec's case-insensitive `string'`.
+  Parser-spec literals need no lowercasing at load: `oneOfLits` lowercases each one when it builds the parser and matches it exactly against the lowercased text.
 
 Parser spec files load in file-name order, so the order of scan hits in a trace is deterministic.
 

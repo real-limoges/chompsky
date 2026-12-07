@@ -2,7 +2,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
--- | Post-extraction triage: flag items for LLM review and score confidence.
+{- | Flag extractions for LLM review and score their confidence.
+
+'containsPhrase' matches only on word boundaries, like Normalize and the
+scanner do. Each site keeps its own check on purpose: each matches a
+different shape and keeps its own offsets, so a shared helper would not be
+simpler. A change to the boundary rule here belongs at those sites too.
+-}
 module Chompsky.Pipeline.Triage
     ( triage
     ) where
@@ -47,7 +53,6 @@ triage cfg (CleanedText cleanedText) ext =
 countFeatures :: Extraction -> Int
 countFeatures = sum . map length . Map.elems . categories
 
--- | Fire when the text is long (word count over threshold) yet nothing was extracted.
 checkLongNoSignal :: Int -> Int -> Extraction -> [TriageDetail]
 checkLongNoSignal threshold wordCount ext
     | wordCount > threshold && fc == 0 = [LongNoSignal wordCount fc]
@@ -65,10 +70,7 @@ checkAmbiguousPhrases pairs text =
             [] -> Nothing
             matched -> Just (AmbiguousPhrase cat matched)
 
-{- | Fire when a category's watch words appear often (over threshold) but it
-extracted nothing. Punctuation is trimmed from each word before the lookup,
-so @"roof,"@ counts as @"roof"@.
--}
+-- | Punctuation is trimmed before the lookup, so @"roof,"@ counts as @"roof"@.
 checkHighVocabNoExtraction :: [(Text, [Text])] -> Int -> [Text] -> Extraction -> [TriageDetail]
 checkHighVocabNoExtraction watchLists threshold wordList ext =
     mapMaybe toDetail watchLists
@@ -105,11 +107,7 @@ checkUnrecognizable threshold textLen nonAsciiCount
     where
         ratio = fromIntegral nonAsciiCount / fromIntegral textLen
 
-{- | Substring search over lowercased text that matches only on word boundaries, so
-@"air"@ does not match inside @"repair"@. One of several sites with this policy;
-see docs/reference/internal/design-decisions.md ("Word-boundary matching is
-duplicated on purpose").
--}
+-- | Word-bounded substring search, so @"air"@ does not match inside @"repair"@.
 containsPhrase :: Text -> Text -> Bool
 containsPhrase phrase = go
     where

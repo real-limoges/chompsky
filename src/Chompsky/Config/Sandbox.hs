@@ -5,7 +5,18 @@ the shape of what it returns.
 
 Every config file (abbreviations, boilerplate, triage and each parser spec)
 goes through 'loadSandboxed', so all of them share one sandbox policy.
-See docs/reference/internal/design-decisions.md ("Sandboxed Lua config loading").
+Config is data, not a program, so a file gets no globals and no standard
+library: the chunk's @_ENV@ upvalue is replaced with a fresh empty table, and
+any global it assigns lands in that throwaway table.
+
+A count hook stops a file after 'instructionLimit' instructions. Real config
+files return a table literal in a few hundred instructions, so the limit only
+makes a file that loops fail instead of hanging the program. The debug library
+is opened only to reach @debug.sethook@ and is never put where the chunk
+could see it.
+
+'peekKnownKeys' rejects unknown keys, since a misspelled optional field would
+otherwise be silently ignored.
 -}
 module Chompsky.Config.Sandbox
     ( loadSandboxed
@@ -18,11 +29,8 @@ import Data.Text qualified as T
 import HsLua.Core qualified as Lua
 import HsLua.Marshalling (Peeker, forcePeek, peekKeyValuePairs, peekText)
 
-{- | Compile @path@, replace the chunk's @_ENV@ upvalue with a fresh empty
-table, run it under 'instructionLimit', and peek the returned value. The
-chunk sees no globals and no standard library, and any global it assigns
-lands in the throwaway table. Pops the result so the next file starts on a
-clean stack.
+{- | Run @path@ in an empty environment under 'instructionLimit' and peek the
+returned value. Pops the result so the next file starts on a clean stack.
 -}
 loadSandboxed :: FilePath -> Peeker Lua.Exception a -> Lua.LuaE Lua.Exception a
 loadSandboxed path peeker = do
@@ -47,16 +55,12 @@ loadSandboxed path peeker = do
             msg <- forcePeek (peekText Lua.top)
             Lua.failLua (path <> ": " <> T.unpack msg)
 
-{- | Lua VM instructions a config file may run before loading is aborted.
-Real config files return a table literal in a few hundred instructions; the
-limit exists so a file that loops fails instead of hanging the program.
--}
+-- | Lua VM instructions a config file may run before loading is aborted.
 instructionLimit :: Lua.Integer
 instructionLimit = 10_000_000
 
 {- | Install a count hook that raises an error after 'instructionLimit'
-instructions. The debug library is opened only to reach @debug.sethook@ and
-is never put where the chunk could see it. Leaves the stack as it found it.
+instructions. Leaves the stack as it found it.
 -}
 limitInstructions :: Lua.LuaE Lua.Exception ()
 limitInstructions = do
@@ -68,10 +72,7 @@ limitInstructions = do
     Lua.call 3 0
     Lua.pop 1
 
-{- | Fail if the table at @idx@ has a string key outside @allowed@, naming the
-unknown keys. Catches a misspelled optional field, which would otherwise be
-silently ignored.
--}
+-- | Fail if the table at @idx@ has a string key outside @allowed@, naming the unknown keys.
 peekKnownKeys :: [Text] -> Peeker Lua.Exception ()
 peekKnownKeys allowed idx = do
     keys <- map fst <$> peekKeyValuePairs peekText (\_ -> pure ()) idx
