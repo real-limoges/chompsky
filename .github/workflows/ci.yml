@@ -29,13 +29,13 @@ jobs:
           persist-credentials: false
       - name: Install fourmolu
         run: |
-          zip="fourmolu-${FOURMOLU_VERSION}-linux-x86_64.zip"
-          curl -fsSL -o "$RUNNER_TEMP/$zip" \
-            "https://github.com/fourmolu/fourmolu/releases/download/v${FOURMOLU_VERSION}/$zip"
-          echo "${FOURMOLU_SHA256}  $RUNNER_TEMP/$zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP/fourmolu"
-          chmod +x "$RUNNER_TEMP/fourmolu/fourmolu"
-          echo "$RUNNER_TEMP/fourmolu" >> "$GITHUB_PATH"
+          name="fourmolu-${FOURMOLU_VERSION}-linux-x86_64"
+          curl -fsSL -o "$RUNNER_TEMP/$name.zip" \
+            "https://github.com/fourmolu/fourmolu/releases/download/v${FOURMOLU_VERSION}/$name.zip"
+          echo "${FOURMOLU_SHA256}  $RUNNER_TEMP/$name.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/$name/fourmolu"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - run: make lint
 
   test:
